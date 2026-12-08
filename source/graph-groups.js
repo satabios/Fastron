@@ -41,8 +41,10 @@ export class GraphGroups {
 
     ancestors(value) {
         const names = new Set([value?.name, ...values([value]).map((item) => item?.name)].filter(Boolean));
-        const index = this.nodes.findIndex((node) => names.has(node.name) ||
-            [...inputs(node), ...outputs(node)].some((item) => names.has(item?.name)));
+        const index = value?._sourceNode
+            ? this.nodes.findIndex((node) => node?._sourceNode === value._sourceNode)
+            : this.nodes.findIndex((node) => names.has(node.name) ||
+                [...inputs(node), ...outputs(node)].some((item) => names.has(item?.name)));
         const ancestors = [];
         let group = this.parents[index];
         while (group && group !== this.root) {

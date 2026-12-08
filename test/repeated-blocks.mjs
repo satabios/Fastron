@@ -181,6 +181,8 @@ test('a folded stack retains its real boundary and per-instance parameters', asy
     assert.equal(repeats.project(new Map(), new Set([0])).nodes.length, 48);
     assert.deepEqual(graph.nodes, before);
     assert.deepEqual(repeats.locate(graph.nodes[34]), { group: repeats.groups[0], index: 17 });
+    assert.deepEqual(repeats.locate({ name: 'encoder.layers.0.fc1', _sourceNode: graph.nodes[34] }),
+        { group: repeats.groups[0], index: 17 });
 });
 
 test('changed middle layers split runs, and counts preserve gaps and modalities', async () => {

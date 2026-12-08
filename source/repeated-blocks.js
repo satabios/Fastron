@@ -179,6 +179,21 @@ class RepeatedBlocks {
     }
 
     locate(value) {
+        if (value?._sourceNode) {
+            const catalog = nodeCatalog(this.graph.nodes);
+            const sourceIndex = catalog ? catalog.records.indexOf(value._sourceNode) :
+                this.graph.nodes.findIndex((node) => node === value._sourceNode || node?._sourceNode === value._sourceNode);
+            if (sourceIndex < 0) {
+                return null;
+            }
+            for (const group of this.groups) {
+                const index = group.blocks.findIndex((block) => block.indices.includes(sourceIndex));
+                if (index !== -1) {
+                    return { group, index };
+                }
+            }
+            return null;
+        }
         const names = [value?.name, ...(Array.isArray(value?.value) ? value.value.map((item) => item?.name) : [])];
         for (const name of names) {
             const path = pathOf(name);

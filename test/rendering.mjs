@@ -430,6 +430,23 @@ test('search centers layout bounds at any zoom and viewport width even with misl
     }
 });
 
+test('search resolves catalog-backed nodes by source identity instead of a duplicate display name', () => {
+    const source = {};
+    const hiddenSource = {};
+    const displayedValue = { name: 'repeated-name', inputs: [] };
+    const wrongNode = { value: { name: 'repeated-name', inputs: [] } };
+    const graph = Object.assign(Object.create(ViewGraph.prototype), {
+        _table: new WeakMap([[source, { value: displayedValue }]]),
+        _namedNodes: new Map([['repeated-name', wrongNode]]),
+        _repeatNames: new Map(),
+        _values: new Map(),
+        _namedArguments: new Map()
+    });
+    assert.equal(graph._mapRepeatSelection({ name: 'repeated-name', inputs: [], _sourceNode: source }), displayedValue);
+    assert.equal(graph._mapRepeatSelection({ name: 'repeated-name', inputs: [], _sourceNode: hiddenSource }), null);
+    assert.equal(graph._mapRepeatSelection({ name: '', inputs: [], _sourceNode: source }), displayedValue);
+});
+
 test('search centers the rendered selection when layout bounds are unavailable', () => {
     const container = { clientWidth: 800, clientHeight: 600, scrollLeft: 300, scrollTop: 400,
         getBoundingClientRect: () => ({ left: 20, top: 30 }), scrollTo(options) {

@@ -305,6 +305,7 @@ onnx.Value = class {
 onnx.Node = class {
 
     constructor(context, node) {
+        this._sourceNode = node;
         const attributes = node.attribute || [];
         const metadata_props = node.metadata_props || [];
         // Intern domain and op_type strings to reuse identical string objects
@@ -1792,6 +1793,7 @@ onnx.Context.Graph = class {
             };
             return {
                 name: node.name || '', type: { name: op_type, domain, overload, identifier: overload ? `${op_type}.${overload}` : op_type, version: schema?.version, ...(schema?.nodes ? { nodes: [] } : {}) },
+                _sourceNode: node,
                 get _scope() {
                     return (node.metadata_props || []).find((entry) => entry.key === 'namespace')?.value;
                 },

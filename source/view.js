@@ -2892,6 +2892,9 @@ view.Graph = class extends grapher.Graph {
         if (node._originalNode) {
             this._table.set(node._originalNode, obj);
         }
+        if (node._sourceNode && typeof node._sourceNode === 'object') {
+            this._table.set(node._sourceNode, obj);
+        }
         if (node.name) {
             this._namedNodes.set(node.name, this._namedNodes.has(node.name) ? null : obj);
         }
@@ -3239,7 +3242,13 @@ view.Graph = class extends grapher.Graph {
     }
 
     _mapRepeatSelection(value) {
-        if (!value || this._table.has(value) || !value.name) {
+        if (!value || this._table.has(value)) {
+            return value;
+        }
+        if (value._sourceNode) {
+            return this._table.get(value._sourceNode)?.value || null;
+        }
+        if (!value.name) {
             return value;
         }
         const identifier = Array.isArray(value.value) && value.value.length === 1 ? value.value[0]?.name || value.name : value.name;

@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as playwright from '@playwright/test';
 import * as url from 'url';
-import { checkSearchCentering } from './search-centering.mjs';
+import { checkDuplicateNameSearch, checkSearchCentering } from './search-centering.mjs';
 import { hierarchyModel } from './group-fixtures.mjs';
 
 playwright.test.setTimeout(120000);
@@ -14,6 +14,24 @@ playwright.test('browser centers clicked search results across zoom, resize and 
     await page.locator('.open-file-button').click();
     await (await chooser).setFiles({ name: 'hierarchy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(hierarchyModel())) });
     await checkSearchCentering(page, async () => {
+        await page.locator('#menu-button').click();
+        await page.locator('button:has-text("Find...")').click();
+    });
+});
+
+playwright.test('browser finds duplicate-named operators in the correct collapsed group', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForSelector('body.welcome');
+    const model = hierarchyModel();
+    model.graph.node.forEach((node) => {
+        node.metadata_props = [{ key: 'namespace', value: node.name }];
+    });
+    model.graph.node[1].name = 'shared-operator';
+    model.graph.node[9].name = 'shared-operator';
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('.open-file-button').click();
+    await (await chooser).setFiles({ name: 'duplicate-names.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(model)) });
+    await checkDuplicateNameSearch(page, async () => {
         await page.locator('#menu-button').click();
         await page.locator('button:has-text("Find...")').click();
     });

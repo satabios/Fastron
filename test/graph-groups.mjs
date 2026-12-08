@@ -188,6 +188,21 @@ test('finding a hidden operator expands only its ancestors', async () => {
     assert.equal(updates, 1);
 });
 
+test('duplicate node names reveal the group containing the exact source node', async () => {
+    const graph = hierarchyFixture();
+    for (const node of graph.nodes) {
+        node._scope = node.name;
+    }
+    const sourceNode = {};
+    graph.nodes[1].name = 'Relu';
+    graph.nodes[9].name = 'Relu';
+    graph.nodes[9]._sourceNode = sourceNode;
+    const analysis = await graphGroups(graph);
+    const ancestors = analysis.ancestors({ name: 'Relu', _sourceNode: sourceNode });
+    assert.ok(ancestors.some((group) => group.id === '/network/blocks.1'));
+    assert.ok(!ancestors.some((group) => group.id === '/network/blocks.0'));
+});
+
 test('disabling grouping during an expansion cannot reopen an obsolete group sidebar', async () => {
     const graph = hierarchyFixture();
     const view = new View(new Host({ serial: true }));

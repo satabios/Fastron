@@ -56,3 +56,28 @@ export const checkSearchCentering = async (page, openFind) => {
         await session.detach();
     }
 };
+
+export const checkDuplicateNameSearch = async (page, openFind) => {
+    const session = await page.context().newCDPSession(page);
+    const evaluate = async (expression) => {
+        const { result, exceptionDetails } = await session.send('Runtime.evaluate', { expression, returnByValue: true });
+        expect(exceptionDetails).toBeUndefined();
+        return result.value;
+    };
+    try {
+        const stacking = page.locator('#fold-repeated-blocks-button');
+        await expect(stacking).toBeEnabled();
+        await stacking.click();
+        await expect(page.getByRole('button', { name: 'Expand blocks.1', exact: true })).toBeVisible();
+        await openFind();
+        await page.locator('#search').fill('"shared-operator"');
+        const results = page.locator('.sidebar-find-content li').filter({ hasText: 'shared-operator' });
+        await expect(results).toHaveCount(2);
+        await results.nth(1).click();
+        await expect(page.getByRole('button', { name: 'Expand blocks.0', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Collapse blocks.1', exact: true })).toBeVisible();
+        await expectCentered(page, evaluate);
+    } finally {
+        await session.detach();
+    }
+};
