@@ -127,6 +127,16 @@ const sleep = (delay) => {
     });
 };
 
+const playwrightPlatformOverride = async () => {
+    if (process.platform !== 'linux') {
+        return '';
+    }
+    const release = await fs.readFile('/etc/os-release', 'utf-8');
+    const id = release.match(/^ID="?([^"\n]+)"?/m)?.[1];
+    const version = Number.parseInt(release.match(/^VERSION_ID="?(\d+)/m)?.[1], 10);
+    return id === 'ubuntu' && version >= 26 ? 'PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 ' : '';
+};
+
 const request = async (url, init, status) => {
     const response = await fetch(url, init);
     if (status !== false && !response.ok) {
@@ -547,23 +557,25 @@ const test = async (target) => {
         if (target === 'desktop' || read('desktop')) {
             target = null;
             models = false;
+            const playwrightOverride = await playwrightPlatformOverride();
             if (process.platform === 'linux' && (process.env.GITHUB_ACTIONS || process.env.CI)) {
-                await exec('npx playwright install-deps chromium');
+                await exec(`${playwrightOverride}npx playwright install-deps chromium`);
             }
             const host = process.platform === 'linux' && (process.env.GITHUB_ACTIONS || process.env.CI) ? 'xvfb-run -a ' : '';
-            await exec(`${host}npx playwright test --config=test/playwright.config.js --project=desktop`);
+            await exec(`${playwrightOverride}${host}npx playwright test --config=test/playwright.config.js --project=desktop`);
             continue;
         }
         if (target === 'browser' || read('browser')) {
             target = null;
             models = false;
+            const playwrightOverride = await playwrightPlatformOverride();
             if (process.platform !== 'win32') {
                 const install = process.platform === 'linux' && (process.env.GITHUB_ACTIONS || process.env.CI) ?
                     'npx playwright install --with-deps chromium' : 'npx playwright install chromium';
-                await exec(install);
-                await exec('node test/browser-repeated.mjs');
+                await exec(`${playwrightOverride}${install}`);
+                await exec(`${playwrightOverride}node test/browser-repeated.mjs`);
                 const headed = process.env.GITHUB_ACTIONS || process.env.CI ? '' :  ' --headed';
-                await exec(`npx playwright test --config=test/playwright.config.js --project=browser${headed}`);
+                await exec(`${playwrightOverride}npx playwright test --config=test/playwright.config.js --project=browser${headed}`);
             }
             continue;
         }
