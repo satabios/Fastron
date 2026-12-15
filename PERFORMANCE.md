@@ -450,3 +450,33 @@ FASTRON_BASELINE=dd7ae74d FASTRON_MODEL=third_party/test/onnx/candy.onnx node te
 ```
 
 Regression coverage checks first-paint ordering and cancellation before analysis startup, separate indexing/analysis WASM exports, conservative matching parity, hidden body edits, shared/recursive functions, graph-array roles, missing versus empty bodies, control edges, group cycles, lazy-node eviction, metadata types/cycles, malformed buffers, WASM memory growth and no tensor payload reads. Desktop checks cover grouped change reveal and paired-body Back navigation; browser checks cover the existing grouped-graph rendering and keyboard controls. Hosts without a worker bridge retain the existing JavaScript primary-graph comparator. Browser comparison, numerical weight diff and cross-format matching remain deferred.
+
+## Layout and viewport audit — 2026-12-15
+
+Baseline `b550927c`, macOS, Node 25.2.1. The structural layout and fast-layout opt-in are unchanged. The crossing sweeps now maintain each node's existing order field through swaps and fan-in permutations. Tile indexing scans waypoint ranges directly. The viewer restores the graph after its container becomes visible, and SVG export applies each stylesheet rule to its matching elements in source order.
+
+### Local measurements
+
+The paired samples below alternated baseline and working tree in one process, with one warmup pair excluded. Times are milliseconds rounded to whole numbers. The maximum is a small-sample tail indicator. Timings exclude fixture generation and equality checks.
+
+| Fixture | Pairs | Baseline median | Updated median | Baseline max | Updated max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dagre, 1,000 parallel branches | 7 | 73 | 68 | 83 | 93 |
+| Dagre, 4,000 parallel branches | 7 | 507 | 457 | 714 | 564 |
+| Index 10,000 mixed routes | 9 | 15 | 10 | 25 | 11 |
+
+The branch fixture connects one input to every branch and every branch to one output, with 150 × 65 nodes and longest-path ranking. Complete node and edge records matched, including all route points. A separate comparison of 250 seeded small graphs with cycles and alternating horizontal/vertical directions also matched. The tile fixture used 300-pixel tiles and five waypoints per route, stepping 110 pixels horizontally and 100 vertically, alternating orthogonal and default routing. The full edge-to-tile sets matched. The 1,000-branch maximum increased in this short run. Small-graph tail latency needs more samples.
+
+The old depth calculation threw RangeError on 150,000 independent nodes. A single serial run over 1K, 10K, 50K, 100K and 150K independent nodes produced finite coordinates at every size. The 150K case took 13.6 seconds with a process high-water RSS of 1,224 MiB across the sequence. This exercises the argument limit. Connected graphs and deep compound nesting have different costs.
+
+- Electron opened Candy ONNX in 350, 148 and 142 ms to a visible graph after two frames in one isolated profile. Each trial showed 59 operators. OS caches were uncontrolled. There was no paired baseline for these three trials.
+- The 2,048-node viewport benchmark preserved geometry and read zero additional source bytes across ONNX, GGUF and Safetensors. ONNX retained 32 rich nodes and 516 SVG elements after panning. The other two retained 47 rich nodes and 987 elements each. In the separate ONNX overview run, 6,156 SVG elements replaced 21,516 in detail mode.
+- A synthetic 256 MiB Safetensors payload needed one 64 KiB indexed read. The 10K comparison already reused uploaded metadata, taking 200 ms cold and 7.7 ms warm, with 15.6 ms for group projection. Keep the current source and analysis protocols.
+
+### Regression checks and limits
+
+Run `node test/dagre-layout.mjs` for golden and compound layouts plus a reduced-stack regression. Run `npm run test:unit`, `node test/browser-loading.mjs`, `node test/browser-repeated.mjs` and `npx playwright test --config=test/playwright.config.js` for worker, cache, loading, export, Find, folding and comparison coverage. The viewport, loading, analysis and desktop-opening benchmarks in `test/` reproduce the integration measurements with local timing variation.
+
+Layout keys now use version 6. Existing entries age out through normal eviction. While IndexedDB opens the viewer skips the optional cache. A read taking over 100 ms falls back to fresh layout. Interactive hosts keep working while Cancel is displayed. Hosts without interactive prompts retain a timeout. Cancellation restores the previous canvas when available.
+
+Keep the three-canvas limit and current persistent route encoding until repeated-navigation heap profiles justify a change. No new claims about remote storage, every decoder, or cross-platform latency. A full 150K connected graph was not exercised in a browser.

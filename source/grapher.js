@@ -1230,11 +1230,15 @@ grapher.Graph = class {
                     edges = message.edges;
                     state.log = message.state && message.state.log;
                 } catch (error) {
+                    const useFastFallback = allowFastLayout && (nodeCount > this._mainThreadLayoutThreshold || edgeDensity > 3);
+                    if (error.layoutFailed && !useFastFallback) {
+                        throw error;
+                    }
                     // eslint-disable-next-line no-console
                     console.warn(`Worker dagre layout failed, falling back to main thread: ${error && error.message}`);
                     // Preserve responsiveness when the worker is unavailable or
                     // Dagre fails on graphs large enough to threaten interactivity.
-                    if (allowFastLayout && (preferFastLayout || nodeCount > this._mainThreadLayoutThreshold || edgeDensity > 3)) {
+                    if (useFastFallback) {
                         this._fastLayout(nodes, edges, rotate, layout);
                     } else {
                         const dagre = await import('./dagre.js');
@@ -2014,11 +2018,12 @@ grapher.Node = class {
 
     measure() {
         this.height = 0;
+        this.width = 0;
         for (const block of this._blocks) {
             block.measure();
             this.height += block.height;
+            this.width = Math.max(this.width, block.width);
         }
-        this.width = Math.max(...this._blocks.map((block) => block.width));
         for (const block of this._blocks) {
             block.width = this.width;
         }
@@ -3042,14 +3047,26 @@ grapher.TileManager = class {
         // Basis and rounded curves stay inside the convex hull of neighboring waypoints.
         // Scan that hull by tile row instead of filling each segment's bounding box.
         const segments = singleTile ? 0 : points.length - 1;
-        const padding = pathStyle === 'orthogonal' ? 1 : 0; // Include strokes on tile boundaries.
+        const orthogonal = pathStyle === 'orthogonal';
+        const padding = orthogonal ? 1 : 0; // Include strokes on tile boundaries.
         for (let i = 0; i < segments; i++) {
-            const hull = pathStyle === 'orthogonal' ? points.slice(i, i + 2) :
-                points.slice(Math.max(0, i - 1), Math.min(points.length, i + 3));
-            const minY = Math.floor((Math.min(...hull.map((point) => point.y)) - padding) / ts);
-            const maxY = Math.floor((Math.max(...hull.map((point) => point.y)) + padding) / ts);
-            const minTileX = Math.floor((Math.min(...hull.map((point) => point.x)) - padding) / ts);
-            const maxTileX = Math.floor((Math.max(...hull.map((point) => point.x)) + padding) / ts);
+            const start = orthogonal ? i : Math.max(0, i - 1);
+            const end = orthogonal ? i + 2 : Math.min(points.length, i + 3);
+            let left = Infinity;
+            let right = -Infinity;
+            let top = Infinity;
+            let bottom = -Infinity;
+            for (let j = start; j < end; j++) {
+                const { x, y } = points[j];
+                left = Math.min(left, x);
+                right = Math.max(right, x);
+                top = Math.min(top, y);
+                bottom = Math.max(bottom, y);
+            }
+            const minY = Math.floor((top - padding) / ts);
+            const maxY = Math.floor((bottom + padding) / ts);
+            const minTileX = Math.floor((left - padding) / ts);
+            const maxTileX = Math.floor((right + padding) / ts);
             if (minY === maxY || minTileX === maxTileX || (maxY - minY + 1) * (maxTileX - minTileX + 1) <= 4) {
                 for (let x = minTileX; x <= maxTileX; x++) {
                     for (let y = minY; y <= maxY; y++) {
@@ -3071,13 +3088,13 @@ grapher.TileManager = class {
                     minX = Math.min(minX, x);
                     maxX = Math.max(maxX, x);
                 };
-                for (let j = 0; j < hull.length; j++) {
-                    const a = hull[j];
+                for (let j = start; j < end; j++) {
+                    const a = points[j];
                     if (a.y >= low && a.y <= high) {
                         include(a.x);
                     }
-                    for (let k = j + 1; k < hull.length; k++) {
-                        const b = hull[k];
+                    for (let k = j + 1; k < end; k++) {
+                        const b = points[k];
                         if (a.y !== b.y) {
                             for (const y of [low, high]) {
                                 const t = (y - a.y) / (b.y - a.y);
@@ -3098,20 +3115,23 @@ grapher.TileManager = class {
             }
         }
 
-        const extraBounds = bounds ? [bounds] : [];
-        if (pathStyle === 'orthogonal') {
-            extraBounds.push(...points.map((point) => ({ x: point.x - EDGE_CORNER_RADIUS, y: point.y - EDGE_CORNER_RADIUS,
-                width: EDGE_CORNER_RADIUS * 2, height: EDGE_CORNER_RADIUS * 2 })));
-        }
-        for (const bounds of extraBounds) {
-            const topLeft = this._getTileCoords(bounds.x, bounds.y);
-            const bottomRight = this._getTileCoords(bounds.x + bounds.width, bounds.y + bounds.height);
+        const includeBounds = (x, y, width, height) => {
+            const topLeft = this._getTileCoords(x, y);
+            const bottomRight = this._getTileCoords(x + width, y + height);
             for (let x = topLeft.tileX; x <= bottomRight.tileX; x++) {
                 for (let y = topLeft.tileY; y <= bottomRight.tileY; y++) {
                     const key = this._getTileKey(x, y);
                     this._ensureTile(key).edges.add(edgeKey);
                     tileset.add(key);
                 }
+            }
+        };
+        if (bounds) {
+            includeBounds(bounds.x, bounds.y, bounds.width, bounds.height);
+        }
+        if (orthogonal) {
+            for (const point of points) {
+                includeBounds(point.x - EDGE_CORNER_RADIUS, point.y - EDGE_CORNER_RADIUS, EDGE_CORNER_RADIUS * 2, EDGE_CORNER_RADIUS * 2);
             }
         }
         this._edgeTiles.set(edgeKey, tileset);

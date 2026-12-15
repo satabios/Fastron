@@ -79,4 +79,13 @@ for (const [groups, size] of [[4, 6], [30, 8]]) {
     failed ||= !ok;
     process.stdout.write(`${ok ? 'ok  ' : 'FAIL'} compound groups=${groups} size=${size} head=${expected} worktree=${actual}\n`);
 }
+// A smaller stack reproduces the large-array argument limit without a 150K-node CI fixture.
+execFileSync(process.execPath, ['--stack-size=256', '--input-type=module', '-e', `
+    import { layout } from './source/dagre.js';
+    const nodes = Array.from({ length: 35000 }, (_, i) => ({ v: String(i), width: 80, height: 30 }));
+    layout(nodes, [], { ranker: 'longest-path' }, {});
+    if (nodes.some((node) => !Number.isFinite(node.x) || !Number.isFinite(node.y))) {
+        throw new Error('Invalid wide layout.');
+    }
+`], { cwd: repo });
 process.exitCode = failed ? 1 : 0;

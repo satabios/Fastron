@@ -162,6 +162,15 @@ try {
             assert.match(svg, /×24/);
             const exportedNodes = (svg.match(/class="[^"]*"/g) || []).filter((attr) => attr.slice(7, -1).split(/\s+/).includes('graph-node'));
             assert.equal(exportedNodes.length, foldedNodes);
+            assert.match(svg, /<text[^>]*style="[^"]*font-family:/);
+            if (format === 'safetensors') {
+                await page.locator('#menu-button').click();
+                const image = page.waitForEvent('download');
+                await page.locator('button:has-text("Export as PNG")').first().click();
+                const png = await fs.readFile(await (await image).path());
+                assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+                assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
+            }
             await page.locator('#menu-button').click();
             await page.locator('button:has-text("Show Ungrouped Graph")').first().click();
             await expect(nodes).toHaveCount(48);

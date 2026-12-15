@@ -534,6 +534,12 @@ test('navigation within one model still caches its rendered graph', async () => 
     await app.render(null, null);
     assert.equal(app._renderCache.length, 1);
     assert.equal(app._renderCache[0].viewGraph, graph);
+    const older = [{ target: {} }, { target: {} }];
+    app._renderCache.unshift(...older);
+    app._target = graph;
+    await app.render(null, null);
+    assert.deepEqual(app._renderCache.slice(0, 2), older);
+    assert.equal(app._renderCache.length, 3);
 });
 
 test('accelerated text measurement skips SVG only when font parity is explicitly disabled', () => {
@@ -600,6 +606,7 @@ test('a completed older render cannot install its graph over a newer render', as
         startFirst = resolve;
     });
     let calls = 0;
+    app._graphFingerprint = () => assert.fail('No fingerprint without IndexedDB');
     const layout = context.mock.method(ViewGraph.prototype, 'layout', async () => {
         calls++;
         if (calls === 1) {
@@ -786,4 +793,73 @@ test('PNG canvas allocation and drawing failures report an error instead of hang
     assert.equal(errors.length, 2);
     assert.equal(errors[0].message, 'Unable to allocate a canvas for PNG export.');
     assert.equal(errors[1].message, 'Canvas draw failed.');
+});
+
+test('large selections and orthogonal routes avoid engine argument limits', () => {
+    const point = { x: 10, y: 10 };
+    const tiles = new TileManager(300);
+    tiles.addEdge('route', Array(150000).fill(point), null, 'orthogonal');
+    assert.ok(tiles.queryViewport({ x: 0, y: 0, width: 50, height: 50 }, 0).edges.has('route'));
+    const item = { getBoundingClientRect: () => ({ left: 2, right: 8, top: 3, bottom: 9, width: 6, height: 6 }) };
+    const graph = { scrollToValue: () => false, _scrollToClientPoint: (x, y) => [x, y] };
+    assert.deepEqual(ViewGraph.prototype.scrollToSelection.call(graph, Array(150000).fill(item)), [5, 6]);
+});
+
+test('layout keys track signature bindings, graph endpoints and fast layout without reading weights', async () => {
+    const { View } = await import('../source/view.js');
+    const app = new View(new mock.Host({ serial: true }));
+    const binding = (name) => ({ name: 'input', value: [{ name, get initializer() {
+        throw new Error('Unexpected weight access');
+    } }] });
+    const graph = { nodes: [], inputs: [binding('x')], outputs: [] };
+    app.model = { identifier: 'model', modules: [graph] };
+    const signature = { name: 'signature', inputs: [binding('x')], outputs: [] };
+    const original = app._layoutCacheKey(graph, signature);
+    signature.inputs = [binding('y')];
+    assert.notEqual(app._layoutCacheKey(graph, signature), original);
+    const flat = app._layoutCacheKey(graph, null);
+    graph.inputs = [binding('z')];
+    assert.notEqual(app._layoutCacheKey(graph, null), flat);
+    graph.inputs = [binding('x')];
+    app.options.fastLayout = true;
+    assert.notEqual(app._layoutCacheKey(graph, null), flat);
+});
+
+test('a stalled optional layout read expires and late data is ignored', async (context) => {
+    const { View } = await import('../source/view.js');
+    const cache = new View(new mock.Host({ serial: true }))._layoutCache;
+    const req = {};
+    await Promise.resolve();
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    cache._db = { transaction: () => ({ objectStore: () => ({ get: () => req }) }) };
+    const read = cache.get('stalled');
+    context.mock.timers.tick(100);
+    req.result = { nodes: [] };
+    req.onsuccess();
+    assert.equal(await read, null);
+});
+
+test('cancelling a replacement restores the old graph and disposes only the new source', async () => {
+    const { View } = await import('../source/view.js');
+    const app = new View(new mock.Host({ serial: true }));
+    const disposed = [];
+    const model = (id) => ({ _source: { dispose: () => disposed.push(id) } });
+    const previous = model('old');
+    app.model = previous;
+    app._path = [{ target: { nodes: [] } }];
+    app.options.foldRepeatedBlocks = true;
+    const canvas = app.host.document.createElement('svg');
+    const graph = { _canvasElement: canvas, register() {}, unregister() {}, restore() {} };
+    app._target = graph;
+    app.render = async () => {
+        app.target = null;
+        return 'cancel';
+    };
+    app.show = () => {};
+    assert.equal(await app._updateTarget(model('new'), []), undefined);
+    assert.equal(app.model, previous);
+    assert.equal(app.target, graph);
+    assert.equal(app._element('target').lastChild, canvas);
+    assert.equal(app.options.foldRepeatedBlocks, true);
+    assert.deepEqual(disposed, ['new']);
 });

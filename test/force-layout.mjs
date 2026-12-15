@@ -137,3 +137,73 @@ test('force worker and serial fallback both allow event-loop progress', async ()
         worker.cancel(true);
     }
 });
+
+test('disposing or replacing a worker settles pending requests and ignores late events', async () => {
+    const workers = [];
+    const worker = new Worker({ message() {}, worker() {
+        const listeners = {};
+        workers.push(listeners);
+        return { terminate() {}, postMessage() {}, addEventListener(name, fn) {
+            listeners[name] = fn;
+        } };
+    } });
+    try {
+        const first = worker.request({}, 1000);
+        const second = worker.request({}, 1000);
+        assert.deepEqual(await first, { type: 'terminate' });
+        workers[0].error({ type: 'error' });
+        workers[0].message({ data: { type: 'old' } });
+        worker.cancel(true);
+        assert.deepEqual(await second, { type: 'terminate' });
+        assert.equal(worker._resolve, undefined);
+        assert.equal(worker._reject, undefined);
+        assert.equal(worker._timeout, -1);
+    } finally {
+        worker.cancel(true);
+    }
+});
+
+test('interactive layout continues until Cancel is clicked and ignores stale prompts', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    let respond = null;
+    const prompts = [];
+    const worker = new Worker({ message(text) {
+        if (text) {
+            return new Promise((resolve) => {
+                prompts.push(resolve);
+            });
+        }
+        return undefined;
+    }, worker() {
+        return { terminate() {}, postMessage() {}, addEventListener(name, fn) {
+            if (name === 'message') {
+                respond = fn;
+            }
+        } };
+    } });
+    try {
+        const first = worker.request({}, 10, 'Slow layout');
+        context.mock.timers.tick(10);
+        respond({ data: { type: 'done' } });
+        assert.deepEqual(await first, { type: 'done' });
+        const next = worker.request({}, 10, 'Slow layout');
+        prompts[0](0);
+        await Promise.resolve();
+        assert.ok(worker._worker);
+        context.mock.timers.tick(10);
+        prompts[1](0);
+        assert.deepEqual(await next, { type: 'cancel' });
+        assert.equal(worker._worker, null);
+    } finally {
+        worker.cancel(true);
+    }
+});
+
+test('a Dagre computation error is not repeated on the main thread', async () => {
+    const graph = graphFixture();
+    graph.options.layout = 'dagre';
+    const error = Object.assign(new Error('invalid layout'), { layoutFailed: true });
+    await assert.rejects(graph.layout({ async request() {
+        throw error;
+    } }), (actual) => actual === error);
+});

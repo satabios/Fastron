@@ -30,15 +30,17 @@ require().then((self) => {
                 break;
             }
             case 'dagre.layout': {
+                let layoutFailed = false;
                 try {
                     if (!_dagre) {
                         _dagre = import('./dagre.js');
                     }
                     const dagre = await _dagre;
+                    layoutFailed = true;
                     dagre.layout(message.nodes, message.edges, message.layout, message.state);
                     self.postMessage(message);
                 } catch (error) {
-                    self.postMessage({ type: 'error', message: error.message });
+                    self.postMessage({ type: 'error', message: error.message, layoutFailed });
                 }
                 break;
             }

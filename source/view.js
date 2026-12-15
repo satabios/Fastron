@@ -498,6 +498,7 @@ view.View = class {
     }
 
     dispose() {
+        this._renderGeneration = (this._renderGeneration || 0) + 1;
         if (this._worker) {
             this._worker.cancel(true);
         }
@@ -805,6 +806,7 @@ view.View = class {
             names: this._options.names,
             direction: this._options.direction || 'vertical',
             layout: this._options.layout || 'dagre',
+            fastLayout: this._options.fastLayout === true,
             lazyRender: this._options.lazyRender,
             foldRepeatedBlocks: this._options.foldRepeatedBlocks === true,
             repeatRevision: this._repeatRevision || 0,
@@ -827,32 +829,34 @@ view.View = class {
             first = Math.imul(first ^ 0xff, 0x01000193) >>> 0;
             second = Math.imul(second ^ 0xff, 0xc2b2ae35) >>> 0;
         };
-        add(signature);
-        const nodes = target && Array.isArray(target.nodes) ? target.nodes : [];
-        add(nodes.length);
-        for (const node of target ? nodeDescriptions(target) : []) {
-            add(node && (node.name || node.identifier));
-            add(node && node.type && (node.type.name || node.type.identifier));
-            for (const list of [node && node.inputs, node && node.outputs]) {
-                if (!Array.isArray(list)) {
-                    add(0);
-                    continue;
-                }
-                add(list.length);
-                for (const argument of list) {
-                    add(argument && argument.name);
-                    const values = argument && Array.isArray(argument.value) ? argument.value : [];
-                    add(values.length);
-                    for (const value of values) {
-                        add(value && (value.name || value.identifier));
-                    }
+        const bindings = (list) => {
+            if (!Array.isArray(list)) {
+                add(0);
+                return;
+            }
+            add(list.length);
+            for (const argument of list) {
+                add(argument?.name);
+                add(argument?.visible !== false);
+                const values = Array.isArray(argument?.value) ? argument.value : [];
+                add(values.length);
+                for (const value of values) {
+                    add(value && (value.name || value.identifier));
                 }
             }
+        };
+        add(signature?.name);
+        add(signature && Array.isArray(target.signatures) ? target.signatures.indexOf(signature) : -1);
+        bindings(signature ? signature.inputs : target.inputs);
+        bindings(signature ? signature.outputs : target.outputs);
+        add(target.nodes?.length);
+        for (const node of nodeDescriptions(target)) {
+            add(node && (node.name || node.identifier));
+            add(node && node.type && (node.type.name || node.type.identifier));
+            add(node?.group);
+            bindings(node?.inputs);
+            bindings(node?.outputs);
         }
-        const inputs = target && Array.isArray(target.inputs) ? target.inputs : [];
-        const outputs = target && Array.isArray(target.outputs) ? target.outputs : [];
-        add(inputs.length);
-        add(outputs.length);
         return `${first.toString(16).padStart(8, '0')}${second.toString(16).padStart(8, '0')}`;
     }
 
@@ -872,7 +876,7 @@ view.View = class {
         const engine = this._options.layout || 'dagre';
         const display = `${this._options.names ? 1 : 0}${this._options.attributes ? 1 : 0}${this._options.weights ? 1 : 0}`;
         const fingerprint = this._graphFingerprint(target, signature);
-        return `v5::${identifier}::${moduleIdx}::${direction}::${engine}::${display}::${this._renderOptionsKey()}::${fingerprint}`;
+        return `v6::${identifier}::${moduleIdx}::${direction}::${engine}::${display}::${this._renderOptionsKey()}::${fingerprint}`;
     }
 
     _timeout(delay) {
@@ -1167,8 +1171,8 @@ view.View = class {
         this._pendingModels.add(lastModel);
         this._pendingModels.add(model);
         try {
-            await this._updatePath(model, path, generation);
-            return generation === this._updateGeneration ? this._model : undefined;
+            const status = await this._updatePath(model, path, generation);
+            return !status && generation === this._updateGeneration ? this._model : undefined;
         } catch (error) {
             if (generation !== this._updateGeneration) {
                 return undefined;
@@ -1197,22 +1201,35 @@ view.View = class {
     }
 
     async _updatePath(model, stack, generation = this._updateGeneration) {
+        const previous = this._target;
+        const { _model, _path, _groupStates, _repeatStates, _repeatRevision } = this;
+        const folded = this._options?.foldRepeatedBlocks;
         this.model = model;
         this._path = stack;
-        const status = await this.render(this.activeTarget, this.activeSignature);
-        if (generation !== this._updateGeneration || status === 'superseded') {
-            return;
+        const status = await this.render(this.activeTarget, this.activeSignature, true);
+        if (generation !== this._updateGeneration || status === 'superseded' || status === 'terminate') {
+            return status;
         }
         if (status === 'cancel') {
-            this.model = null;
-            this._path = [];
-            this._activeTarget = null;
+            this.model = _model;
+            Object.assign(this, { _path, _groupStates, _repeatStates, _repeatRevision });
+            this._options.foldRepeatedBlocks = folded;
+            this._updateFoldButton();
+            const container = this._element('target');
+            container.replaceChildren();
+            if (previous) {
+                container.appendChild(previous._canvasElement);
+                this.target = previous;
+            }
         }
         this.show(null);
         this._updateDtypeLegend(this.activeTarget);
-        // Hidden containers discard scroll offsets; restore again after the graph becomes visible.
+        // Hidden containers discard scroll offsets; restore once after the graph becomes visible.
         if (this._target) {
             this._target.restore(this._path?.[0]?.state || null);
+        }
+        if (status === 'cancel') {
+            return status;
         }
         const path = this._element('toolbar-path');
         const back = this._element('toolbar-path-back-button');
@@ -1238,8 +1255,7 @@ view.View = class {
                     element.setAttribute('class', 'toolbar-path-name-button');
                     element.addEventListener('click', async () => {
                         if (i > 0) {
-                            this._path = this._path.slice(i);
-                            await this._updateTarget(this._model, this._path);
+                            await this._updateTarget(this._model, this._path.slice(i));
                         } else {
                             await this.showTargetProperties(target);
                         }
@@ -1274,6 +1290,7 @@ view.View = class {
                 button.style.display = 'none';
             }
         }
+        return status;
     }
 
     async pushTarget(graph, context) {
@@ -1761,9 +1778,10 @@ view.View = class {
         this._sidebar.open(sidebar, 'Repeated Blocks');
     }
 
-    async render(target, signature) {
+    async render(target, signature, deferRestore = false) {
         this._renderGeneration = (this._renderGeneration || 0) + 1;
         const generation = this._renderGeneration;
+        this._worker?.cancelPending();
         const renderOptionsKey = this._renderOptionsKey();
         // Opt-3: Capture outgoing viewGraph before nulling this.target.
         // The setter triggers unregister() (disconnects observers/events).
@@ -1782,14 +1800,13 @@ view.View = class {
             if (!this._renderCache) {
                 this._renderCache = [];
             }
-            // Keep at most 3 cached graphs to bound memory usage.
-            if (this._renderCache.length >= 3) {
-                this._renderCache.shift();
-            }
             this._renderCache = this._renderCache.filter((entry) =>
                 entry.target !== prevViewGraph._renderTarget ||
                 entry.signature !== prevViewGraph._renderSignature ||
                 entry.optionsKey !== prevViewGraph._renderOptionsKey);
+            if (this._renderCache.length >= 3) {
+                this._renderCache.shift();
+            }
             this._renderCache.push({
                 target: prevViewGraph._renderTarget,
                 signature: prevViewGraph._renderSignature,
@@ -1813,16 +1830,8 @@ view.View = class {
             if (cached) {
                 element.appendChild(cached.canvas);
                 this.target = cached.viewGraph; // triggers register()
-                const state = this._path && this._path.length > 0 && this._path[0] && this._path[0].state ? this._path[0].state : null;
-                cached.viewGraph.restore(state);
-                if (cached.viewGraph.isViewportCullingEnabled()) {
-                    if (cached.viewGraph._deferredNodeBuild) {
-                        cached.viewGraph.markAllNeedsUpdate();
-                    } else {
-                        cached.viewGraph.hideAllNodes();
-                    }
-                    const viewport = cached.viewGraph._getViewportBounds();
-                    cached.viewGraph._onViewportChange(viewport);
+                if (!deferRestore) {
+                    this.target.restore(this._path?.[0]?.state || null);
                 }
                 return '';
             }
@@ -1867,33 +1876,16 @@ view.View = class {
             viewGraph.build(document);
             this.progress(45);
 
-            // Opt-1: Check IndexedDB layout cache before running expensive measure()+layout().
-            const idbKey = this._layoutCacheKey(graph, signature);
-            const idbHit = idbKey ? await this._layoutCache.get(idbKey) : null;
+            // Overlap the optional read with measurement, which also validates cached geometry.
+            const idbKey = this._layoutCache.available ? this._layoutCacheKey(graph, signature) : null;
+            const pendingLayout = idbKey ? this._layoutCache.get(idbKey) : null;
+            await viewGraph.measure();
+            const idbHit = pendingLayout && await pendingLayout;
             if (generation !== this._renderGeneration) {
                 return 'superseded';
             }
-            let measured = false;
-            if (idbHit) {
-                // Recompute text geometry before accepting cached coordinates. This
-                // also initializes deferred node blocks without creating their DOM.
-                await viewGraph.measure();
-                measured = true;
-                if (generation !== this._renderGeneration) {
-                    return 'superseded';
-                }
-            }
             const restoredLayout = idbHit && viewGraph.applyLayout(idbHit.nodes, idbHit.edges, idbHit.bounds);
-            if (restoredLayout) {
-                // Apply cached positions + edge routing directly — skip measure()+layout().
-                status = '';
-            } else {
-                if (!measured) {
-                    await viewGraph.measure();
-                    if (generation !== this._renderGeneration) {
-                        return 'superseded';
-                    }
-                }
+            if (!restoredLayout) {
                 this.progress(65);
                 status = await viewGraph.layout(this._worker);
                 if (viewGraph._layoutNotice) {
@@ -1909,7 +1901,7 @@ view.View = class {
                 viewGraph.update();
 
                 // Persist layout to IndexedDB (async, non-blocking) for future opens.
-                if (idbKey && !restoredLayout && !viewGraph._layoutFallback) {
+                if (idbKey && this._layoutCache.available && !restoredLayout && !viewGraph._layoutFallback) {
                     const snap = viewGraph.getLayoutSnapshot();
                     this._layoutCache.set(idbKey, snap.nodes, snap.edges, snap.bounds).catch(() => {});
                 }
@@ -1925,20 +1917,8 @@ view.View = class {
                 this.target = viewGraph;
                 this.progress(100);
 
-                const state = this._path && this._path.length > 0 && this._path[0] && this._path[0].state ? this._path[0].state : null;
-                // restore() uses getBBox()/getBoundingClientRect() so nodes must be visible.
-                // After restore() establishes canvas size and scroll position, immediately
-                // apply the initial viewport visibility so the graph never remains blank
-                // waiting for a deferred observer callback.
-                viewGraph.restore(state);
-                if (viewGraph.isViewportCullingEnabled()) {
-                    if (viewGraph._deferredNodeBuild) {
-                        viewGraph.markAllNeedsUpdate();
-                    } else {
-                        viewGraph.hideAllNodes();
-                    }
-                    const viewport = viewGraph._getViewportBounds();
-                    viewGraph._onViewportChange(viewport);
+                if (!deferRestore) {
+                    viewGraph.restore(this._path?.[0]?.state || null);
                 }
             }
         }
@@ -2011,13 +1991,10 @@ view.View = class {
                     }
                     view.View._exportCSSCache.set(name, ruleMap);
                 }
-                const nodes = element.getElementsByTagName('*');
-                for (const node of nodes) {
-                    for (const rule of ruleMap) {
-                        if (node.matches(rule.selector)) {
-                            for (const item of rule.style) {
-                                node.style[item] = rule.style[item];
-                            }
+                for (const rule of ruleMap) {
+                    for (const node of element.querySelectorAll(rule.selector)) {
+                        for (const item of rule.style) {
+                            node.style[item] = rule.style[item];
                         }
                     }
                 }
@@ -2843,29 +2820,29 @@ view.Worker = class {
             const reason = this._error && this._error.message ? this._error.message : 'worker is unavailable';
             throw new Error(`Worker unavailable: ${reason}`);
         }
-        if (this._resolve) {
-            const resolve = this._resolve;
-            resolve({ type: 'terminate' });
-            delete this._resolve;
-            delete this._reject;
-            this.cancel(true);
-        } else {
-            this.cancel(false);
+        this.cancelPending();
+        this._create();
+        if (!this._worker) {
+            throw this._error;
         }
         return new Promise((resolve, reject) => {
+            this._worker.postMessage(message);
             this._resolve = resolve;
             this._reject = reject;
-            this._create();
-            this._worker.postMessage(message);
             this._timeout = setTimeout(async () => {
-                this.cancel(true);
-                delete this._resolve;
-                delete this._reject;
-                resolve({ type: 'cancel' });
+                this._timeout = -1;
                 try {
-                    await this._host.message(notification, null, 'Cancel');
+                    if (notification) {
+                        const action = await this._host.message(notification, null, 'Cancel');
+                        if (action !== 0 && action !== undefined) {
+                            return;
+                        }
+                    }
                 } catch {
-                    // A notification must never keep the worker request pending.
+                    // No interactive notification is available.
+                }
+                if (this._resolve === resolve) {
+                    this.cancel(true, 'cancel');
                 }
             }, delay);
         });
@@ -2895,35 +2872,50 @@ view.Worker = class {
                 }
                 return;
             }
-            this._worker.addEventListener('message', (e) => {
-                this.cancel(false);
-                const message = e.data;
-                const resolve = this._resolve;
-                const reject = this._reject;
-                delete this._resolve;
-                delete this._reject;
-                if (reject && message.type === 'error') {
-                    const error = new Error(`Worker: ${message.message}`);
-                    reject(error);
-                } else if (resolve) {
-                    resolve(message);
+            const worker = this._worker;
+            worker.addEventListener('message', (e) => {
+                if (this._worker !== worker) {
+                    return;
                 }
+                const message = e.data;
+                if (message.type === 'error') {
+                    const error = new Error(`Worker: ${message.message}`);
+                    error.layoutFailed = message.layoutFailed;
+                    this._reject?.(error);
+                } else {
+                    this._resolve?.(message);
+                }
+                this.cancel(false);
             });
-            this._worker.addEventListener('error', (e) => {
-                this.cancel(true);
+            worker.addEventListener('error', (e) => {
+                if (this._worker !== worker) {
+                    return;
+                }
                 this._disabled = true;
                 this._error = new Error(`Worker error type '${e.type}'.`);
-                const reject = this._reject;
-                delete this._resolve;
-                delete this._reject;
-                if (reject) {
-                    reject(this._error);
-                }
+                this._reject?.(this._error);
+                this.cancel(true);
             });
         }
     }
 
-    cancel(terminate) {
+    cancelPending() {
+        if (this._resolve) {
+            this.cancel(true);
+        }
+    }
+
+    cancel(terminate, type = 'terminate') {
+        if (this._resolve) {
+            if (terminate && !this._disabled) {
+                this._resolve({ type });
+            }
+            delete this._resolve;
+            delete this._reject;
+            if (this._timeout === -1 && type !== 'cancel') {
+                this._host.message();
+            }
+        }
         if (this._worker && terminate) {
             this._worker.terminate();
             this._worker = null;
@@ -2932,7 +2924,6 @@ view.Worker = class {
         if (this._timeout !== -1) {
             clearTimeout(this._timeout);
             this._timeout = -1;
-            this._host.message();
         }
     }
 };
@@ -3534,7 +3525,7 @@ view.Graph = class extends grapher.Graph {
         }
     }
 
-    restore(state) {
+    restore(state, updateViewport = true) {
         const canvas = this._canvasElement;
         const origin = this._originElement;
         const background = this._backgroundElement;
@@ -3629,18 +3620,14 @@ view.Graph = class extends grapher.Graph {
             }
         }
 
-        // Trigger initial viewport update for lazy rendering.
-        // Note: _viewportObserver may not exist yet (it is created in register()),
-        // but _onViewportChange does not depend on it, so we call it directly.
-        if (this.isViewportCullingEnabled()) {
-            const version = this._visibilityVersion;
-            setTimeout(() => {
-                if (version !== this._visibilityVersion) {
-                    return;
-                }
-                const viewport = this._getViewportBounds();
-                this._onViewportChange(viewport);
-            }, 100);
+        // Comparison panes with saved positions apply visibility after restoring their scroll offsets.
+        if (updateViewport && this.isViewportCullingEnabled()) {
+            if (this._deferredNodeBuild) {
+                this.markAllNeedsUpdate();
+            } else {
+                this.hideAllNodes();
+            }
+            this._onViewportChange(this._getViewportBounds());
         }
     }
 
@@ -4129,12 +4116,23 @@ view.Graph = class extends grapher.Graph {
         if (this.scrollToValue(value, behavior)) {
             return true;
         }
-        const rects = (selection || []).filter((element) => element && element.isConnected !== false && element.getBoundingClientRect)
-            .map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0 || rect.height > 0);
-        if (rects.length > 0) {
-            const x = (Math.min(...rects.map((rect) => rect.left)) + Math.max(...rects.map((rect) => rect.right))) / 2;
-            const y = (Math.min(...rects.map((rect) => rect.top)) + Math.max(...rects.map((rect) => rect.bottom))) / 2;
-            return this._scrollToClientPoint(x, y, behavior);
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        for (const item of selection || []) {
+            if (item && item.isConnected !== false && item.getBoundingClientRect) {
+                const rect = item.getBoundingClientRect();
+                if (rect.width > 0 || rect.height > 0) {
+                    left = Math.min(left, rect.left);
+                    right = Math.max(right, rect.right);
+                    top = Math.min(top, rect.top);
+                    bottom = Math.max(bottom, rect.bottom);
+                }
+            }
+        }
+        if (left !== Infinity) {
+            return this._scrollToClientPoint((left + right) / 2, (top + bottom) / 2, behavior);
         }
         return false;
     }
@@ -9788,7 +9786,7 @@ view.LayoutCache = class {
 
     constructor() {
         this._db = null;
-        this._ready = this._open().catch(() => {
+        this._open().catch(() => {
             this._db = null;
         });
     }
@@ -9820,8 +9818,11 @@ view.LayoutCache = class {
         });
     }
 
+    get available() {
+        return Boolean(this._db);
+    }
+
     async get(key) {
-        await this._ready;
         if (!this._db) {
             return null;
         }
@@ -9829,8 +9830,21 @@ view.LayoutCache = class {
             try {
                 const tx = this._db.transaction(view.LayoutCache.STORE_NAME, 'readonly');
                 const req = tx.objectStore(view.LayoutCache.STORE_NAME).get(key);
-                req.onsuccess = () => resolve(req.result || null);
-                req.onerror = () => resolve(null);
+                const timer = setTimeout(() => {
+                    resolve(null);
+                    try {
+                        tx.abort();
+                    } catch {
+                        // The transaction may have completed while its event was queued.
+                    }
+                }, 100);
+                const finish = (value) => {
+                    clearTimeout(timer);
+                    resolve(value);
+                };
+                req.onsuccess = () => finish(req.result || null);
+                req.onerror = () => finish(null);
+                tx.onabort = req.onerror;
             } catch {
                 resolve(null);
             }
@@ -9838,7 +9852,6 @@ view.LayoutCache = class {
     }
 
     async set(key, nodes, edges, bounds) {
-        await this._ready;
         if (!this._db) {
             return Promise.resolve();
         }

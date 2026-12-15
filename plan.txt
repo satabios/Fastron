@@ -1,0 +1,51 @@
+Fastron performance and reliability plan
+Baseline b550927c
+
+Goal
+Keep the same graph, order, routes, labels, navigation and export at every
+optimization step. Keep structural Dagre as the default and fast layout opt-in.
+Preserve the existing lazy tensor and node loading, viewport eviction, packed
+routes, first-paint ordering, Rust comparison and JavaScript fallback.
+
+1. Fix reproducible failures first
+- P0. Dagre's nesting pass spreads every depth into Math.max. A 150,000-node
+  flat fixture throws RangeError. Track the maximum during the existing walk.
+  Check large selections, node blocks and orthogonal waypoints for the same limit.
+- P1. Disposing a view can terminate its worker and clear the timer without
+  settling its request. Settle once, reject genuine failures and ignore stale
+  replies. Distinguish an explicit user cancellation from a slow layout.
+  Keep the prior graph usable and avoid retrying a known Dagre computation
+  error on the UI thread. Preserve fallback for unavailable workers.
+
+2. Guard cache correctness
+- Test signatures with identical display names and different bindings, changes
+  to layout options and graph inputs/outputs. Version persistent keys and keep
+  the existing geometry and route validation. Never read initializer payloads.
+- Bound optional IndexedDB startup and reads. Skip hashing and snapshot creation
+  when storage is unavailable. A late cache result must never replace a layout.
+- Remove duplicate canvases before evicting the oldest of three. Measure retained
+  memory during repeated navigation before changing that limit or disk encoding.
+
+3. Optimize measured work
+- Use existing order fields for constant-time crossing sweep lookups. Maintain
+  them through every swap and permutation. Compare complete geometry to baseline.
+- Reduce spatial indexing allocations. Preserve curved paths, rounded corners,
+  edge hits, keyboard focus and eviction. Avoid duplicate restore work only when
+  visibility and dimensions permit. Retain hidden-container scroll restoration.
+- Apply SVG export rules in stylesheet order and verify equivalent inline styles,
+  full offscreen content, PNG output and cancellation on navigation.
+- Profile source reads, lazy metadata enumeration, comparison packing, projection
+  and warm reuse. Change these only for demonstrated improvements without extra
+  payload reads or delaying first paint.
+
+4. Release checks
+Run npm run test:unit, node test/dagre-layout.mjs, cargo test --manifest-path
+rust/Cargo.toml --features analysis and the browser and desktop projects in
+test/playwright.config.js. Check Python ranges and VS Code integration.
+Exercise flat, compound, wide and deep fixtures at 1K, 10K, 50K, 100K and 150K
+where feasible. Check real models, Find, zoom/pan, Back, signatures, folding,
+full-block inspection, weight modes, diff navigation and SVG/PNG exports.
+Use the existing rendering, viewport, loading and analysis benchmarks. Record
+sample sizes, median and tail times, peak memory, retained SVG and source bytes.
+Reject geometry changes, lost interactions or unexplained regressions. Keep
+unmeasured proposals deferred. Record results and gaps in PERFORMANCE.md.

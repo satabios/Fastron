@@ -602,6 +602,7 @@ dagre.layout = (nodes, edges, layout, state) => {
     // The nesting graph idea comes from Sander, 'Layout of Compound Directed Graphs.'
     const nestingGraph_run = (g, state, layout) => {
         const root = addDummyNode(g, 'root', {}, '_root');
+        let maxDepth = 0;
         const treeDepths = (g) => {
             const depths = {};
             const dfs = (v, depth) => {
@@ -609,6 +610,7 @@ dagre.layout = (nodes, edges, layout, state) => {
                     dfs(child, depth + 1);
                 }
                 depths[v] = depth;
+                maxDepth = Math.max(maxDepth, depth);
             };
             for (const v of g.children()) {
                 dfs(v, 1);
@@ -650,7 +652,7 @@ dagre.layout = (nodes, edges, layout, state) => {
             }
         };
         const depths = treeDepths(g);
-        const height = Math.max(...Object.values(depths)) - 1; // Note: depths is an Object not an array
+        const height = maxDepth - 1;
         const nodeSep = 2 * height + 1;
         state.nestingRoot = root;
         // Multiply minlen by nodeSep to align nodes on non-border ranks.
@@ -1398,12 +1400,23 @@ dagre.layout = (nodes, edges, layout, state) => {
                 bestCC = cc;
             }
         }
+        assignOrder(g, best);
         // Compound borders break the alternating node/edge ranks assumed by the extra sweeps below.
         if (g.hasBorder) {
-            assignOrder(g, best);
             return;
         }
-        // Reduce crossings
+        // Keep label.order synchronized with the best layers throughout the extra sweeps.
+        const position = (layer, node) => {
+            const index = node.label.order;
+            return layer[index] === node.v ? index : -1;
+        };
+        const swap = (layer, a, b) => {
+            const v = layer[a];
+            layer[a] = layer[b];
+            layer[b] = v;
+            g.node(layer[a]).label.order = a;
+            g.node(layer[b]).label.order = b;
+        };
         const calcDir = (idx0, idx1) => (idx0 < idx1) ? 1 : 2;
         for (let i = 4; i < best.length; i += 2) {
             const layer = best[i];
@@ -1416,8 +1429,8 @@ dagre.layout = (nodes, edges, layout, state) => {
                     let dirTotal = 0;
                     for (let k = i - 2; k >= 0; k -= 2) {
                         const layer0 = best[k];
-                        const idx0 = layer0.indexOf(n0.v);
-                        const idx1 = layer0.indexOf(n1.v);
+                        const idx0 = position(layer0, n0);
+                        const idx1 = position(layer0, n1);
                         const dir = calcDir(idx0, idx1);
                         dirTotal |= dir;
                         if (idx0 === idx1
@@ -1435,13 +1448,13 @@ dagre.layout = (nodes, edges, layout, state) => {
                                     const idx0 = indexes.pop();
                                     const layer1 = best[l];
                                     const layer2 = best[l - 1];
-                                    const idx2 = layer2.indexOf(g.node(layer1[idx0]).in[0].v);
-                                    const idx3 = layer2.indexOf(g.node(layer1[idx1]).in[0].v);
+                                    const idx2 = position(layer2, g.node(layer1[idx0]).in[0].vNode);
+                                    const idx3 = position(layer2, g.node(layer1[idx1]).in[0].vNode);
                                     if (calcDir(idx0, idx1) !== topDir) {
-                                        [layer1[idx0], layer1[idx1]] = [layer1[idx1], layer1[idx0]];
+                                        swap(layer1, idx0, idx1);
                                     }
                                     if (calcDir(idx2, idx3) !== topDir) {
-                                        [layer2[idx2], layer2[idx3]] = [layer2[idx3], layer2[idx2]];
+                                        swap(layer2, idx2, idx3);
                                     }
                                     l += 2;
                                 }
@@ -1456,10 +1469,7 @@ dagre.layout = (nodes, edges, layout, state) => {
             }
         }
         const exchange = (layer, node0, node1) => {
-            const index0 = layer.indexOf(node0.v);
-            const index1 = layer.indexOf(node1.v);
-            layer[index1] = node0.v;
-            layer[index0] = node1.v;
+            swap(layer, position(layer, node0), position(layer, node1));
         };
         for (let i = 0; i < best.length - 2; i += 2) {
             const layer0 = best[i];
@@ -1473,7 +1483,7 @@ dagre.layout = (nodes, edges, layout, state) => {
                         const node2d = node0.out[k + 1].wNode;
                         const node1 = node1d.out[0].wNode;
                         const node2 = node2d.out[0].wNode;
-                        if ((layer1.indexOf(node1d.v) < layer1.indexOf(node2d.v)) ^ (layer2.indexOf(node1.v) < layer2.indexOf(node2.v))) {
+                        if ((position(layer1, node1d) < position(layer1, node2d)) ^ (position(layer2, node1) < position(layer2, node2))) {
                             exchange(layer1, node1d, node2d);
                         }
                     }
@@ -1487,7 +1497,7 @@ dagre.layout = (nodes, edges, layout, state) => {
                         const node2d = node0.in[1].vNode;
                         const node1 = node1d.in[0].vNode;
                         const node2 = node2d.in[0].vNode;
-                        if ((layer1.indexOf(node1d.v) < layer1.indexOf(node2d.v)) ^ (layer0.indexOf(node1.v) < layer0.indexOf(node2.v))) {
+                        if ((position(layer1, node1d) < position(layer1, node2d)) ^ (position(layer0, node1) < position(layer0, node2))) {
                             exchange(layer1, node1d, node2d);
                         }
                     } else {
@@ -1495,8 +1505,8 @@ dagre.layout = (nodes, edges, layout, state) => {
                         for (let k = 0; k < node0.in.length; ++k) {
                             const node1 = node0.in[k].vNode;
                             const node2 = node1.in[0].vNode;
-                            const idx0 = layer0.indexOf(node2.v);
-                            const idx1 = layer1.indexOf(node1.v);
+                            const idx0 = position(layer0, node2);
+                            const idx1 = position(layer1, node1);
                             node0.in[k].idx0 = idx0;
                             indexes1.push(idx1);
                         }
@@ -1504,6 +1514,7 @@ dagre.layout = (nodes, edges, layout, state) => {
                         indexes1.sort((a, b) => a - b);
                         for (let k = 0; k < indexes1.length; ++k) {
                             layer1[indexes1[k]] = node0.in[k].v;
+                            node0.in[k].vNode.label.order = indexes1[k];
                         }
                     }
                 }
@@ -1525,16 +1536,16 @@ dagre.layout = (nodes, edges, layout, state) => {
                             const node1 = node1u.out[0].wNode;
                             const node2 = node2u.out[0].wNode;
                             if (node1.out.length === 1 && node2.out.length === 1) {
-                                const index1 = layer2.indexOf(node1.v);
-                                const index2 = layer2.indexOf(node2.v);
+                                const index1 = position(layer2, node1);
+                                const index2 = position(layer2, node2);
                                 if (index1 + 1 === index2) {
                                     const node1d = node1.out[0].wNode;
                                     const node2d = node2.out[0].wNode;
                                     if (node1d.out.length === 1 && node2d.out.length === 1) {
                                         const node3 = node1d.out[0].wNode;
                                         const node4 = node2d.out[0].wNode;
-                                        const index3 = layer4.indexOf(node3.v);
-                                        const index4 = layer4.indexOf(node4.v);
+                                        const index3 = position(layer4, node3);
+                                        const index4 = position(layer4, node4);
                                         if (index3 > index4) {
                                             exchange(layer1, node1u, node2u);
                                             exchange(layer2, node1, node2);
@@ -1557,13 +1568,13 @@ dagre.layout = (nodes, edges, layout, state) => {
                             if (node0u.in.length === 1 && node1u.in.length === 1) {
                                 const node2 = node0u.in[0].vNode;
                                 const node3 = node1u.in[0].vNode;
-                                let index0 = layer0.indexOf(node2.v);
-                                let index1 = layer0.indexOf(node3.v);
+                                let index0 = position(layer0, node2);
+                                let index1 = position(layer0, node3);
                                 if (index1 + 1 === index0) {
                                     const node0d = node0.out[0].wNode;
                                     const node1d = node1.out[0].wNode;
-                                    index0 = layer3.indexOf(node0d.v);
-                                    index1 = layer3.indexOf(node1d.v);
+                                    index0 = position(layer3, node0d);
+                                    index1 = position(layer3, node1d);
                                     if (index0 + 1 === index1 && node0d.out[0].wNode === node1d.out[0].wNode) {
                                         exchange(layer1, node0u, node1u);
                                         exchange(layer2, node0, node1);
@@ -1577,7 +1588,6 @@ dagre.layout = (nodes, edges, layout, state) => {
                 }
             }
         }
-        assignOrder(g, best);
     };
 
     const insertSelfEdges = (g) => {

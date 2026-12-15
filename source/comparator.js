@@ -87,6 +87,8 @@ comparator.Controller = class {
         this._sessionGeneration = (this._sessionGeneration || 0) + 1;
         this._renderGeneration = (this._renderGeneration || 0) + 1;
         this._analysis?.dispose();
+        this._workerA?.cancelPending();
+        this._workerB?.cancelPending();
         this._analysis = null;
         this._history = [];
         this._entry = null;
@@ -421,18 +423,21 @@ comparator.Controller = class {
             if (generation !== this._renderGeneration || session !== this._sessionGeneration) {
                 return;
             }
-            await Promise.all(graphs.map((graph, side) => graph.layout(side === 0 ? this._workerA : this._workerB)));
+            const statuses = await Promise.all(graphs.map((graph, side) => graph.layout(side === 0 ? this._workerA : this._workerB)));
             if (generation !== this._renderGeneration || session !== this._sessionGeneration) {
                 return;
             }
+            if (statuses.includes('cancel') || statuses.includes('terminate')) {
+                throw new Error('Comparison layout cancelled.');
+            }
             for (const [side, graph] of graphs.entries()) {
-                graph.populateTiles(); graph.update(); graph.restore(null);
                 const saved = entry.position?.[side];
+                graph.populateTiles(); graph.update(); graph.restore(null, !saved);
                 if (saved) {
                     graph.zoom = saved.zoom; containers[side].scrollLeft = saved.left; containers[side].scrollTop = saved.top;
+                    graph.resetViewportVisibility();
+                    graph._onViewportChange(graph._getViewportBounds());
                 }
-                graph.resetViewportVisibility();
-                graph._onViewportChange(graph._getViewportBounds());
                 graph.register();
                 const viewport = graph._onViewportChange.bind(graph);
                 graph._onViewportChange = (bounds) => {
