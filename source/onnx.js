@@ -304,6 +304,18 @@ onnx.Value = class {
 
 onnx.Node = class {
 
+    static inputNames(metadata, schema) {
+        if (Array.isArray(schema)) {
+            return null;
+        }
+        const value = metadata.find((item) => item.key === 'input_names')?.value;
+        if (typeof value !== 'string' || !value.startsWith('[') || !value.endsWith(']')) {
+            return null;
+        }
+        const names = value.slice(1, -1).split(', ');
+        return names.every((name) => /^'.*'$/.test(name)) ? names.map((name) => ({ name: name.slice(1, -1) })) : null;
+    }
+
     constructor(context, node) {
         this._sourceNode = node;
         const attributes = node.attribute || [];
@@ -322,21 +334,10 @@ onnx.Node = class {
         }
         this.type = context.type(domain, op_type, overload);
         if (!this.type || (this.type.module !== domain && !(this.type instanceof onnx.Function))) {
-            const fixupKey = overload ? `${domain}:${op_type}:${overload}` : `${domain}:${op_type}`;
-            if (onnx.Node._fixupTypes && onnx.Node._fixupTypes.has(fixupKey)) {
-                this.type = onnx.Node._fixupTypes.get(fixupKey);
-            } else {
-                this.type = { ...this.type };
-                this.type.name = op_type;
-                this.type.module = domain;
-                this.type.overload = overload;
-                this.type.identifier = overload ? `${op_type}.${overload}` : `${op_type}`;
-                if (!onnx.Node._fixupTypes) {
-                    onnx.Node._fixupTypes = new Map();
-                }
-                onnx.Node._fixupTypes.set(fixupKey, this.type);
-            }
+            this.type = { ...this.type, name: op_type, module: domain, overload,
+                identifier: overload ? `${op_type}.${overload}` : op_type };
         }
+        const inputNames = onnx.Node.inputNames(metadata_props, this.type.inputs);
         this.metadata = [];
         for (const metadata of metadata_props) {
             const key = metadata.key;
@@ -344,20 +345,17 @@ onnx.Node = class {
             if (key === 'namespace') {
                 this._scope = value;
             }
-            if (key === 'input_names' && value.startsWith('[') && value.endsWith(']') && !Array.isArray(this.type.inputs)) {
-                const input_names = value.slice(1, -1).split(', ');
-                if (input_names.every((item) => /^'.*'$/.test(item))) {
-                    this.type.inputs = input_names.map((item) => ({ name: item.slice(1, -1) }));
-                    continue;
-                }
+            if (key === 'input_names' && inputNames) {
+                continue;
             }
             const argument = new onnx.Argument(metadata.key, metadata.value);
             this.metadata.push(argument);
         }
         const inputs = [];
+        const inputSchema = inputNames || this.type.inputs;
         node.input = node.input || [];
         for (let i = 0; i < node.input.length;) {
-            const input = this.type && Array.isArray(this.type.inputs) && i < this.type.inputs.length ? this.type.inputs[i] : { name: i.toString() };
+            const input = inputSchema?.[i] || { name: i.toString() };
             const count = input.list ? node.input.length - i : 1;
             const list = node.input.slice(i, i + count).filter((value) => value.name !== '' || value.initializer);
             const values = list.map((input) => context.value(input.name));
@@ -1797,7 +1795,7 @@ onnx.Context.Graph = class {
                 get _scope() {
                     return (node.metadata_props || []).find((entry) => entry.key === 'namespace')?.value;
                 },
-                inputs: args(node.input, schema?.inputs), outputs: args(node.output, schema?.outputs),
+                inputs: args(node.input, onnx.Node.inputNames(node.metadata_props || [], schema?.inputs) || schema?.inputs), outputs: args(node.output, schema?.outputs),
                 _hasSubgraphs: node.attribute.some((attr) => attr.g || attr.graphs?.length),
                 get attributes() {
                     return attributes();

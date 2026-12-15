@@ -1153,6 +1153,7 @@ grapher.Graph = class {
         const state = { /* log: true */ };
         const useForce = this.options && this.options.layout === 'force';
         const useElk = this.options && this.options.layout === 'elk';
+        this._layoutFallback = useElk && !worker;
         const nodeCount = nodes.length;
         const edgeCount = edges.length;
         const edgeDensity = edgeCount / Math.max(1, nodeCount);
@@ -1200,7 +1201,9 @@ grapher.Graph = class {
                 }
                 nodes = message.nodes;
                 edges = message.edges;
-            } catch {
+            } catch (error) {
+                this._layoutFallback = true;
+                this._layoutNotice = error.message;
                 if (allowFastLayout && (preferFastLayout || nodeCount > this._mainThreadLayoutThreshold || edgeDensity > 3)) {
                     this._fastLayout(nodes, edges, rotate, layout);
                 } else {
@@ -3190,14 +3193,14 @@ grapher.ViewportObserver = class {
         this._rafId = null;
     }
 
-    observe(viewport) {
+    observe(viewport, force = false) {
         if (this._rafId !== null || this._timer !== null) {
             this._pendingViewport = { ...viewport };
             return;
         }
 
         // Check if viewport changed significantly
-        if (this._lastViewport) {
+        if (this._lastViewport && !force) {
             const dx = Math.abs(viewport.x - this._lastViewport.x);
             const dy = Math.abs(viewport.y - this._lastViewport.y);
             const dw = Math.abs(viewport.width - this._lastViewport.width);

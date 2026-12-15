@@ -1,4 +1,4 @@
-import { NodeCatalog, nodeCatalog, nodeDescriptions, overlay } from './repeated-blocks.js';
+import { NodeCatalog, nodeCatalog, nodeDescriptions, overlay, setProjectionIndices } from './repeated-blocks.js';
 
 const values = (args) => (args || []).flatMap((arg) => Array.isArray(arg.value) ? arg.value : []);
 const inputs = (node) => [...values(node.inputs), ...(node.controlDependencies || [])];
@@ -39,12 +39,15 @@ export class GraphGroups {
         return group.boundary;
     }
 
-    ancestors(value) {
+    ancestors(value, sourceIndex) {
         const names = new Set([value?.name, ...values([value]).map((item) => item?.name)].filter(Boolean));
-        const index = value?._sourceNode
-            ? this.nodes.findIndex((node) => node?._sourceNode === value._sourceNode)
-            : this.nodes.findIndex((node) => names.has(node.name) ||
-                [...inputs(node), ...outputs(node)].some((item) => names.has(item?.name)));
+        let index = sourceIndex;
+        if (!Number.isInteger(index)) {
+            index = value?._sourceNode
+                ? this.nodes.findIndex((node) => node?._sourceNode === value._sourceNode)
+                : this.nodes.findIndex((node) => names.has(node.name) ||
+                    [...inputs(node), ...outputs(node)].some((item) => names.has(item?.name)));
+        }
         const ancestors = [];
         let group = this.parents[index];
         while (group && group !== this.root) {
@@ -133,7 +136,7 @@ export class GraphGroups {
                     catalog?.evict(records[index].index);
                 }
             }).nodes;
-        return overlay(this.graph, { nodes, groups: true, _hierarchy: this, _groupContainers: containers });
+        return overlay(this.graph, { nodes: setProjectionIndices(nodes, records), groups: true, _hierarchy: this, _groupContainers: containers, _originalGraph: this.graph });
     }
 }
 

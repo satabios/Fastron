@@ -335,3 +335,16 @@ test('anonymous execution graphs reuse structural detection without reading weig
     assert.deepEqual([...nodeDescriptions(analysis.project(new Set(analysis.groups.keys())))].map((node) => node._originalNode), graph.nodes);
     assert.equal(analysis.project().outputs, graph.outputs);
 });
+
+test('Find expands the exact operator scope even when labels collide or are missing', async () => {
+    const graph = hierarchyFixture();
+    for (const node of graph.nodes) {
+        node.group = node.name.slice(0, node.name.lastIndexOf('/'));
+    }
+    graph.nodes[1].name = 'duplicate';
+    graph.nodes[9].name = 'duplicate';
+    graph.nodes[10].name = '';
+    const analysis = await graphGroups(graph);
+    assert.equal(analysis.ancestors(graph.nodes[9], 9)[0].id, '/network/blocks.1/attn');
+    assert.equal(analysis.ancestors(graph.nodes[10], 10)[0].id, '/network/blocks.1/attn');
+});

@@ -107,19 +107,6 @@ desktop.Host = class {
 
     async view(view) {
         this._view = view;
-        const age = async () => {
-            const days = (new Date() - new Date(this._environment.date)) / (24 * 60 * 60 * 1000);
-            if (days > 180) {
-                this.document.body.classList.remove('spinner');
-                const link = this._element('logo-github').href;
-                for (;;) {
-                    /* eslint-disable-next-line no-await-in-loop */
-                    await this.message('Please update to the newest version.', null, 'Download');
-                    this.openURL(link);
-                }
-            }
-            return Promise.resolve();
-        };
         const consent = async () => {
             const time = this.get('consent');
             if (!time || (Date.now() - time) > 30 * 24 * 60 * 60 * 1000) {
@@ -162,7 +149,6 @@ desktop.Host = class {
                 this.set('session', this._telemetry.session);
             }
         };
-        await age();
         await consent();
         await telemetry();
     }

@@ -1,7 +1,7 @@
 
 import * as base from './base.js';
 import * as grapher from './grapher.js';
-import { nodeCatalog, nodeDescriptions, repeatedBlocks } from './repeated-blocks.js';
+import { nodeCatalog, nodeDescriptions, projectionIndex, repeatedBlocks } from './repeated-blocks.js';
 import { renderStackSchematic, stackSchematic } from './stack-schematic.js';
 import { repeatGroup, repeatSelection } from './module-blocks.js';
 import { indexRange } from './stack-presentation.js';
@@ -293,8 +293,8 @@ view.View = class {
                     }
                 }, { passive: false });
             }
-            this._host.document.addEventListener('keydown', () => {
-                if (this._target) {
+            this._host.document.addEventListener('keydown', (event) => {
+                if (this._target && (!this._target._findOwner || event.key === 'Escape')) {
                     this._target.select(null);
                 }
             });
@@ -469,9 +469,32 @@ view.View = class {
             this._select = new view.TargetSelector(this, navigator);
             this._select.on('change', (sender, target) => this._updateActiveTarget([target]));
             await this._host.start();
+            this._showUpdateNotice();
         } catch (error) {
             this.error(error, null, null);
         }
+    }
+
+    _showUpdateNotice() {
+        const date = new Date(this._host.environment('date')).getTime();
+        if (!Number.isFinite(date) || date <= 0 || Date.now() - date <= 180 * 24 * 60 * 60 * 1000) {
+            return;
+        }
+        const link = this._element('logo-github')?.getAttribute('href');
+        if (!link) {
+            return;
+        }
+        const document = this._host.document;
+        const notice = document.createElement('div');
+        notice.style.cssText = 'position:fixed;bottom:48px;right:12px;z-index:6;padding:8px;background:Canvas;color:CanvasText;border:1px solid GrayText';
+        notice.appendChild(document.createTextNode('This Fastron build is over 180 days old. '));
+        for (const [label, action] of [['Check for updates', () => this._host.openURL(link)], ['Dismiss', () => notice.remove()]]) {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.addEventListener('click', action);
+            notice.appendChild(button);
+        }
+        document.body.appendChild(notice);
     }
 
     dispose() {
@@ -527,36 +550,100 @@ view.View = class {
             sidebar.on('state-changed', (sender, state) => {
                 this._find = state;
             });
-            let navigation = 0;
-            const navigate = async (value, activate) => {
-                const request = ++navigation;
+            const navigate = async (result, activate) => {
+                const request = (this._findNavigation || 0) + 1;
+                this._findNavigation = request;
+                const graph = this.activeTarget;
+                const signature = this.activeSignature;
+                const query = sidebar._queryGeneration;
+                const open = () => !this._sidebar._stack || this._sidebar._stack.at(-1)?.content === sidebar;
+                const current = () => graph === this.activeTarget && signature === this.activeSignature && request === this._findNavigation;
+                const searching = () => current() && open() && query === sidebar._queryGeneration;
                 try {
-                    const graph = this.activeTarget;
-                    await this.revealRepeated(value);
-                    if (!this._target || graph !== this.activeTarget || request !== navigation) {
+                    await this.revealRepeated(result, searching);
+                    if (!this._target || !searching()) {
+                        return;
+                    }
+                    const target = this._target;
+                    const entry = result?.findResult ? target.resolveFindResult(result) : { value: result };
+                    if (!entry) {
+                        sidebar.status('This result is unavailable in the current graph.');
                         return;
                     }
                     if (activate) {
                         this._sidebar.close();
                     }
-                    const target = this._target;
-                    const selection = activate ? target.activate(value) : target.select([value]);
+                    const { value, owner, tensor } = entry;
+                    const selection = activate && !tensor ? target.activate(value) : target.select([value]);
+                    target.releaseFindOwner?.(owner);
+                    if (activate && tensor) {
+                        this.showTensorProperties(tensor);
+                    }
+                    const interaction = target._viewportInteraction;
                     await new Promise((resolve) => {
                         this._host.window.requestAnimationFrame(resolve);
                     });
-                    if (target === this._target && graph === this.activeTarget && request === navigation) {
-                        target.scrollToSelection(selection, value);
+                    const ready = () => target === this._target && (activate ? current() : searching());
+                    if (ready() && target._viewportInteraction === interaction) {
+                        const center = () => target.scrollToSelection(selection, value, 'instant') ||
+                            (owner ? target.scrollToValue(owner.value, 'instant') : false);
+                        if (!result?.findResult) {
+                            target.scrollToSelection(selection, value, 'instant');
+                            return;
+                        }
+                        const refresh = () => {
+                            if (target.isViewportCullingEnabled()) {
+                                target._onViewportChange(target._getViewportBounds());
+                            }
+                        };
+                        const container = target._containerElement;
+                        const centered = center();
+                        if (centered) {
+                            refresh();
+                        }
+                        const width = container.clientWidth;
+                        const height = container.clientHeight;
+                        const left = container.scrollLeft;
+                        const top = container.scrollTop;
+                        this._host.window.requestAnimationFrame(() => {
+                            const closed = !activate && this._sidebar.identifier === '';
+                            if ((!ready() && !(closed && target === this._target && current())) ||
+                                target._viewportInteraction !== interaction) {
+                                return;
+                            }
+                            if (Math.abs(container.scrollLeft - left) > 1 || Math.abs(container.scrollTop - top) > 1) {
+                                return;
+                            }
+                            const resized = width !== container.clientWidth || height !== container.clientHeight;
+                            const visible = target.isFindSelectionVisible(selection, owner);
+                            if (resized || !visible) {
+                                if (center()) {
+                                    refresh();
+                                }
+                            }
+                            if (!target.isFindSelectionVisible(selection, owner) && !activate && !closed) {
+                                sidebar.status('This result has no visible position.');
+                            }
+                        });
                     }
                 } catch (error) {
-                    this.error(error, 'Error revealing search result.', null);
+                    if (current()) {
+                        this.error(error, 'Error revealing search result.', null);
+                    }
                 }
             };
             sidebar.on('select', (sender, value) => navigate(value, false));
-            sidebar.on('focus', (sender, value) => {
-                this._target?.focus([value]);
+            sidebar.on('focus', (sender, result) => {
+                const value = this._target?.resolveFindResult(result, false)?.value;
+                if (value) {
+                    this._target.focus([value]);
+                }
             });
-            sidebar.on('blur', (sender, value) => {
-                this._target?.blur([value]);
+            sidebar.on('blur', (sender, result) => {
+                const value = this._target?.resolveFindResult(result, false)?.value;
+                if (value) {
+                    this._target.blur([value]);
+                }
             });
             sidebar.on('activate', (sender, value) => navigate(value, true));
             this._sidebar.open(sidebar, 'Find');
@@ -636,6 +723,7 @@ view.View = class {
 
     toggle(name) {
         switch (name) {
+            case 'weights':
             case 'names':
             case 'attributes':
                 this._options[name] = !this._options[name];
@@ -661,7 +749,7 @@ view.View = class {
                 break;
             case 'layout': {
                 // Cycle: dagre → elk → force → dagre
-                const engines = ['dagre', 'elk', 'force'];
+                const engines = this._host.type === 'Electron' ? ['dagre', 'elk', 'force'] : ['dagre', 'force'];
                 const cur = this._options.layout || 'dagre';
                 const idx = engines.indexOf(cur);
                 this._options.layout = engines[(idx + 1) % engines.length];
@@ -784,7 +872,7 @@ view.View = class {
         const engine = this._options.layout || 'dagre';
         const display = `${this._options.names ? 1 : 0}${this._options.attributes ? 1 : 0}${this._options.weights ? 1 : 0}`;
         const fingerprint = this._graphFingerprint(target, signature);
-        return `v4::${identifier}::${moduleIdx}::${direction}::${engine}::${display}::${this._renderOptionsKey()}::${fingerprint}`;
+        return `v5::${identifier}::${moduleIdx}::${direction}::${engine}::${display}::${this._renderOptionsKey()}::${fingerprint}`;
     }
 
     _timeout(delay) {
@@ -1124,12 +1212,7 @@ view.View = class {
         this._updateDtypeLegend(this.activeTarget);
         // Hidden containers discard scroll offsets; restore again after the graph becomes visible.
         if (this._target) {
-            const target = this._target;
-            requestAnimationFrame(() => {
-                if (target === this._target) {
-                    target.restore(this._path?.[0]?.state || null);
-                }
-            });
+            this._target.restore(this._path?.[0]?.state || null);
         }
         const path = this._element('toolbar-path');
         const back = this._element('toolbar-path-back-button');
@@ -1376,18 +1459,20 @@ view.View = class {
         this._sidebar.open(sidebar, 'Layer Info');
     }
 
-    async revealRepeated(value) {
+    async revealRepeated(result, current = () => true) {
+        const sourceIndex = result?.findResult ? result.index : undefined;
+        const value = result?.findResult ? result.value : result;
         const graph = this.activeTarget;
         const grouped = this._options.foldRepeatedBlocks && this._groupStates?.get(graph);
         if (grouped) {
             if (grouped.pending) {
                 await grouped.pending;
-                if (this.activeTarget === graph) {
-                    await this.revealRepeated(value);
+                if (this.activeTarget === graph && current()) {
+                    await this.revealRepeated(result, current);
                 }
                 return;
             }
-            const hidden = grouped.analysis.ancestors(value).filter((group) => !grouped.expanded.has(group.id));
+            const hidden = grouped.analysis.ancestors(value, sourceIndex).filter((group) => !grouped.expanded.has(group.id));
             if (hidden.length) {
                 hidden.forEach((group) => grouped.expanded.add(group.id));
                 grouped.display = null;
@@ -1412,15 +1497,15 @@ view.View = class {
         const state = this._repeatStates?.get(graph);
         if (state?.pending) {
             await state.pending;
-            if (this.activeTarget === graph) {
-                await this.revealRepeated(value);
+            if (this.activeTarget === graph && current()) {
+                await this.revealRepeated(result, current);
             }
             return;
         }
         if (this._options.foldRepeatedBlocks !== true || !state || this._target?._table.has(value)) {
             return;
         }
-        const match = state.analysis.locate(value);
+        const match = state.analysis.locate(value, sourceIndex);
         if (match && !state.expanded.has(match.group.id) && (match.group.kind || (state.selected.get(match.group.id) || 0) !== match.index)) {
             state.selected.set(match.group.id, match.index);
             if (match.group.kind) {
@@ -1811,6 +1896,9 @@ view.View = class {
                 }
                 this.progress(65);
                 status = await viewGraph.layout(this._worker);
+                if (viewGraph._layoutNotice) {
+                    this._host.exception(new Error(viewGraph._layoutNotice), false);
+                }
             }
 
             if (generation !== this._renderGeneration) {
@@ -1821,7 +1909,7 @@ view.View = class {
                 viewGraph.update();
 
                 // Persist layout to IndexedDB (async, non-blocking) for future opens.
-                if (idbKey && !restoredLayout) {
+                if (idbKey && !restoredLayout && !viewGraph._layoutFallback) {
                     const snap = viewGraph.getLayoutSnapshot();
                     this._layoutCache.set(idbKey, snap.nodes, snap.edges, snap.bounds).catch(() => {});
                 }
@@ -2860,6 +2948,7 @@ view.Graph = class extends grapher.Graph {
         this._tensors = new WeakMap();
         this._table = new WeakMap();
         this._namedNodes = new Map();
+        this._findNodes = new Map();
         this._namedArguments = new Map();
         this._repeatNames = new Map();
         this._selection = new Set();
@@ -3024,6 +3113,10 @@ view.Graph = class extends grapher.Graph {
             const viewNode = defer && simple ? this.createNode(node, () => graph.nodes[i], () => catalog.evict(i), sourceIndex)
                 : this.createNode(node, null, null, sourceIndex);
             this.setNode(viewNode);
+            const findIndex = graph._originalGraph ? projectionIndex(graph.nodes, i) : i;
+            if (Number.isInteger(findIndex)) {
+                this._findNodes.set(findIndex, viewNode);
+            }
             if (node._hierarchyGroup) {
                 this._groupNodes.set(node._hierarchyGroup.id, viewNode);
             }
@@ -3241,6 +3334,57 @@ view.Graph = class extends grapher.Graph {
         }
     }
 
+    releaseFindOwner(owner) {
+        const previous = this._findOwner;
+        this._findOwner = owner;
+        if (previous && previous !== owner && this._visibleNodes && !this._visibleNodes.has(previous.name)) {
+            this._hideNode(previous);
+        }
+    }
+
+    _isPinned(element) {
+        return this._findOwner === element || super._isPinned(element);
+    }
+
+    resolveFindResult(result, materialize = true) {
+        const owner = this._findNodes.get(result.index);
+        if (!Number.isInteger(result.index)) {
+            const value = this._mapRepeatSelection(result.value);
+            const element = this._table.get(value);
+            if (element && (materialize || element._edges?.every((edge) => edge.element?.isConnected))) {
+                return { value };
+            }
+            return null;
+        }
+        if (!owner || (!materialize && !owner.element?.isConnected)) {
+            return null;
+        }
+        const ownerValue = owner.value;
+        if (materialize) {
+            this._ensureSelectionMaterialized(ownerValue);
+        }
+        let node = ownerValue;
+        for (const [input, item] of result.path) {
+            const argument = node?.inputs?.[input];
+            node = item === null ? argument?.value : argument?.value?.[item];
+        }
+        if (!node) {
+            return null;
+        }
+        if (result.weight) {
+            const [input, index] = result.weight;
+            const argument = node.inputs?.[input];
+            const weight = argument?.value?.[index];
+            if (!weight?.initializer) {
+                return null;
+            }
+            const row = this._table.get(argument);
+            return { value: row?.element?.isConnected ? argument : ownerValue, owner,
+                tensor: { name: argument.name, value: [weight] } };
+        }
+        return this._table.has(node) ? { value: node, owner } : null;
+    }
+
     _mapRepeatSelection(value) {
         if (!value || this._table.has(value)) {
             return value;
@@ -3267,6 +3411,7 @@ view.Graph = class extends grapher.Graph {
             }
             this._selection.clear();
         }
+        this.releaseFindOwner(null);
         if (selection) {
             let array = [];
             for (let value of selection) {
@@ -3396,15 +3541,9 @@ view.Graph = class extends grapher.Graph {
         // When viewport culling with deferred node build is active, leaf nodes have no DOM
         // elements yet, so canvas.getBBox() returns a zero-size box. Use the bounding box
         // computed during layout() instead so the canvas is sized correctly.
-        const size = (() => {
-            if (this.isViewportCullingEnabled() && this._deferredNodeBuild) {
-                if (this._layoutBounds) {
-                    return this._layoutBounds;
-                }
-                return canvas.getBBox();
-            }
-            return canvas.getBBox();
-        })();
+        const box = () => origin.getBBox ? origin.getBBox() : canvas.getBBox();
+        const deferred = this.isViewportCullingEnabled() && this._deferredNodeBuild;
+        const size = deferred ? this._layoutBounds || box() : box();
         const margin = 100;
         const width = Math.ceil(margin + size.width + margin);
         const height = Math.ceil(margin + size.height + margin);
@@ -3414,8 +3553,6 @@ view.Graph = class extends grapher.Graph {
         background.setAttribute('height', height);
         this._width = width;
         this._height = height;
-        delete this._scrollLeft;
-        delete this._scrollRight;
         canvas.setAttribute('viewBox', `0 0 ${width} ${height}`);
         canvas.setAttribute('width', width);
         canvas.setAttribute('height', height);
@@ -3511,13 +3648,13 @@ view.Graph = class extends grapher.Graph {
         if (!this._events) {
             this._events = {};
             const events = this._events;
-            this._events.scroll = (e) => this._scrollHandler(e);
+            this._events.scroll = () => this._scrollHandler();
             this._events.wheel = (e) => this._wheelHandler(e);
             this._events.gesturestart = (e) => this._gestureStartHandler(e);
             this._events.pointerdown = (e) => this._pointerDownHandler(e);
             this._events.touchstart = (e) => this._touchStartHandler(e);
             const element = this._containerElement;
-            element.focus();
+            element.focus({ preventScroll: true });
             element.addEventListener('scroll', this._events.scroll);
             element.addEventListener('wheel', this._events.wheel, { passive: false });
             element.addEventListener('pointerdown', this._events.pointerdown);
@@ -3532,6 +3669,15 @@ view.Graph = class extends grapher.Graph {
                 this._viewportObserver = new grapher.ViewportObserver((viewport) => {
                     this._onViewportChange(viewport);
                 });
+            }
+
+            if (this._viewportObserver && typeof ResizeObserver !== 'undefined') {
+                this._resizeObserver = new ResizeObserver(() => {
+                    if (this._events === events) {
+                        this._scheduleViewportUpdate(true);
+                    }
+                });
+                this._resizeObserver.observe(element);
             }
 
             // Setup IntersectionObserver to trigger viewport update when graph becomes visible
@@ -3573,6 +3719,8 @@ view.Graph = class extends grapher.Graph {
 
     unregister() {
         this.resetViewportVisibility();
+        this._resizeObserver?.disconnect();
+        this._resizeObserver = null;
         if (this._events) {
             const element = this._containerElement;
             element.removeEventListener('scroll', this._events.scroll);
@@ -3601,6 +3749,7 @@ view.Graph = class extends grapher.Graph {
     }
 
     _updateZoom(zoom, e) {
+        this._viewportInteraction = (this._viewportInteraction || 0) + 1;
         const container = this._containerElement;
         const canvas = this._canvasElement;
         const limit = this.view.options.direction === 'vertical' ?
@@ -3608,18 +3757,17 @@ view.Graph = class extends grapher.Graph {
             container.clientWidth / this._width;
         const min = Math.min(Math.max(limit, 0.15), 1);
         zoom = Math.max(min, Math.min(zoom, 1.4));
-        const scrollLeft = this._scrollLeft || container.scrollLeft;
-        const scrollTop = this._scrollTop || container.scrollTop;
-        const x = (e ? e.pageX : (container.clientWidth / 2)) + scrollLeft;
-        const y = (e ? e.pageY : (container.clientHeight / 2)) + scrollTop;
+        const scrollLeft = container.scrollLeft;
+        const scrollTop = container.scrollTop;
+        const rect = e ? container.getBoundingClientRect() : null;
+        const x = (e ? e.pageX - rect.left - container.clientLeft : container.clientWidth / 2) + scrollLeft;
+        const y = (e ? e.pageY - rect.top - container.clientTop : container.clientHeight / 2) + scrollTop;
         const width = zoom * this._width;
         const height = zoom * this._height;
         canvas.style.width = `${width}px`;
         canvas.style.height = `${height}px`;
-        this._scrollLeft = Math.max(0, ((x * zoom) / this._zoom) - (x - scrollLeft));
-        this._scrollTop = Math.max(0, ((y * zoom) / this._zoom) - (y - scrollTop));
-        container.scrollLeft = this._scrollLeft;
-        container.scrollTop = this._scrollTop;
+        container.scrollLeft = Math.max(0, ((x * zoom) / this._zoom) - (x - scrollLeft));
+        container.scrollTop = Math.max(0, ((y * zoom) / this._zoom) - (y - scrollTop));
         this._zoom = zoom;
 
         // Trigger viewport observer on zoom
@@ -3642,6 +3790,7 @@ view.Graph = class extends grapher.Graph {
                 return;
             }
         }
+        this._viewportInteraction = (this._viewportInteraction || 0) + 1;
         const document = this.host.document;
         const container = this._containerElement;
         e.target.setPointerCapture(e.pointerId);
@@ -3746,14 +3895,7 @@ view.Graph = class extends grapher.Graph {
         container.addEventListener('gestureend', gestureEndHandler, false);
     }
 
-    _scrollHandler(e) {
-        if (this._scrollLeft && e.target.scrollLeft !== Math.floor(this._scrollLeft)) {
-            delete this._scrollLeft;
-        }
-        if (this._scrollTop && e.target.scrollTop !== Math.floor(this._scrollTop)) {
-            delete this._scrollTop;
-        }
-
+    _scrollHandler() {
         // Trigger viewport observer
         if (this._viewportObserver) {
             this._scheduleViewportUpdate();
@@ -3761,6 +3903,7 @@ view.Graph = class extends grapher.Graph {
     }
 
     _wheelHandler(e) {
+        this._viewportInteraction = (this._viewportInteraction || 0) + 1;
         if (e.shiftKey || e.ctrlKey || this.view.options.mousewheel === 'zoom') {
             let factor = 1;
             if (e.deltaMode === 1) {
@@ -3784,6 +3927,18 @@ view.Graph = class extends grapher.Graph {
             return { x: 0, y: 0, width: 0, height: 0, zoom: this._zoom };
         }
 
+        const matrix = origin.getScreenCTM?.();
+        if (matrix && matrix.b === 0 && matrix.c === 0 && matrix.a > 0 && matrix.d > 0 &&
+            [matrix.a, matrix.d, matrix.e, matrix.f].every(Number.isFinite)) {
+            const rect = container.getBoundingClientRect();
+            return {
+                x: (rect.left + (container.clientLeft || 0) - matrix.e) / matrix.a,
+                y: (rect.top + (container.clientTop || 0) - matrix.f) / matrix.d,
+                width: container.clientWidth / matrix.a,
+                height: container.clientHeight / matrix.d,
+                zoom: this._zoom
+            };
+        }
         // Cache the origin translate — it is constant after restore() and only
         // changes when a new graph is laid out, at which point it is invalidated.
         if (!this._originTranslate) {
@@ -3816,7 +3971,8 @@ view.Graph = class extends grapher.Graph {
         };
     }
 
-    _scheduleViewportUpdate() {
+    _scheduleViewportUpdate(force = false) {
+        this._forceViewportUpdate ||= force;
         if (this._pendingViewportUpdate) {
             return;
         }
@@ -3825,7 +3981,8 @@ view.Graph = class extends grapher.Graph {
             this._pendingViewportUpdate = false;
             if (this._viewportObserver) {
                 const viewport = this._getViewportBounds();
-                this._viewportObserver.observe(viewport);
+                this._viewportObserver.observe(viewport, this._forceViewportUpdate);
+                this._forceViewportUpdate = false;
             }
         };
         if (typeof requestAnimationFrame === 'undefined') {
@@ -3871,7 +4028,7 @@ view.Graph = class extends grapher.Graph {
             return null;
         }
         const element = this._table.get(value);
-        if (element && typeof element.x === 'number' && typeof element.y === 'number') {
+        if (element && !element.owner && (!(element instanceof grapher.Node) || this.hasNode(element.name)) && Number.isFinite(element.x) && Number.isFinite(element.y)) {
             const width = element.width || 0;
             const height = element.height || 0;
             return {
@@ -3882,37 +4039,50 @@ view.Graph = class extends grapher.Graph {
             };
         }
         if (element && Array.isArray(element._edges)) {
-            let left = Number.POSITIVE_INFINITY;
-            let right = Number.NEGATIVE_INFINITY;
-            let top = Number.POSITIVE_INFINITY;
-            let bottom = Number.NEGATIVE_INFINITY;
-            let hasPoint = false;
             for (const edge of element._edges) {
-                const points = edge ? edge.points : null;
-                if (Array.isArray(points)) {
-                    for (const point of points) {
-                        if (point && typeof point.x === 'number' && typeof point.y === 'number') {
-                            hasPoint = true;
-                            left = Math.min(left, point.x);
-                            right = Math.max(right, point.x);
-                            top = Math.min(top, point.y);
-                            bottom = Math.max(bottom, point.y);
-                        }
+                const points = edge?.points;
+                if (points?.length) {
+                    const point = points[Math.floor(points.length / 2)];
+                    if (Number.isFinite(point.x) && Number.isFinite(point.y)) {
+                        return { x: point.x, y: point.y, width: 0, height: 0 };
                     }
                 }
-            }
-            if (hasPoint) {
-                return { x: left, y: top, width: right - left, height: bottom - top };
             }
         }
         return null;
     }
 
+    isFindSelectionVisible(selection, owner) {
+        const container = this._containerElement;
+        const viewport = container.getBoundingClientRect();
+        const left = viewport.left + container.clientLeft;
+        const top = viewport.top + container.clientTop;
+        const elements = selection?.length ? selection : [owner?.element];
+        return elements.some((element) => {
+            if (!element?.isConnected) {
+                return false;
+            }
+            const rect = element.getBoundingClientRect();
+            return (rect.width > 0 || rect.height > 0) && rect.right >= left && rect.bottom >= top &&
+                rect.left <= left + container.clientWidth && rect.top <= top + container.clientHeight;
+        });
+    }
+
     _scrollToGraphBounds(bounds, behavior) {
         const container = this._containerElement;
         const origin = this._originElement;
-        if (!container || !origin) {
-            return;
+        if (!container || !origin || origin.isConnected === false) {
+            return false;
+        }
+        const matrix = origin.getScreenCTM?.();
+        if (origin.getScreenCTM) {
+            if (!matrix || !container.clientWidth || !container.clientHeight || matrix.a * matrix.d === matrix.b * matrix.c) {
+                return false;
+            }
+            const x = bounds.x + bounds.width / 2;
+            const y = bounds.y + bounds.height / 2;
+            return this._scrollToClientPoint(matrix.a * x + matrix.c * y + matrix.e,
+                matrix.b * x + matrix.d * y + matrix.f, behavior);
         }
         const translate = this._getOriginTranslate(origin);
         const centerX = bounds.x + (bounds.width / 2) + translate.x;
@@ -3920,25 +4090,51 @@ view.Graph = class extends grapher.Graph {
         const left = (centerX * this._zoom) - (container.clientWidth / 2);
         const top = (centerY * this._zoom) - (container.clientHeight / 2);
         container.scrollTo({ left, top, behavior: behavior || 'smooth' });
+        return true;
+    }
+
+    _scrollToClientPoint(x, y, behavior) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            return false;
+        }
+        const container = this._containerElement;
+        if (!container.clientWidth || !container.clientHeight) {
+            return false;
+        }
+        const bounds = container.getBoundingClientRect();
+        const left = container.scrollLeft + x - bounds.left - (container.clientLeft || 0) - container.clientWidth / 2;
+        const top = container.scrollTop + y - bounds.top - (container.clientTop || 0) - container.clientHeight / 2;
+        container.scrollTo({
+            left: Math.max(0, Math.min(left, (container.scrollWidth ?? Infinity) - container.clientWidth)),
+            top: Math.max(0, Math.min(top, (container.scrollHeight ?? Infinity) - container.clientHeight)),
+            behavior: behavior || 'smooth'
+        });
+        return true;
     }
 
     scrollToSelection(selection, value, behavior) {
+        const container = this._containerElement;
+        const element = selection?.[0];
+        if (element?.isConnected && element.matches?.('g.node')) {
+            const rect = element.getBoundingClientRect();
+            if (rect.width > container.clientWidth || rect.height > container.clientHeight) {
+                const header = element.querySelector('.node-item');
+                if (header) {
+                    const bounds = header.getBoundingClientRect();
+                    return this._scrollToClientPoint(bounds.left + Math.min(bounds.width, container.clientWidth) / 2,
+                        bounds.top + bounds.height / 2, behavior);
+                }
+            }
+        }
         if (this.scrollToValue(value, behavior)) {
             return true;
         }
-        const rects = (selection || []).filter((element) => element && element.getBoundingClientRect)
+        const rects = (selection || []).filter((element) => element && element.isConnected !== false && element.getBoundingClientRect)
             .map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0 || rect.height > 0);
         if (rects.length > 0) {
-            const container = this._containerElement;
-            const bounds = container.getBoundingClientRect();
             const x = (Math.min(...rects.map((rect) => rect.left)) + Math.max(...rects.map((rect) => rect.right))) / 2;
             const y = (Math.min(...rects.map((rect) => rect.top)) + Math.max(...rects.map((rect) => rect.bottom))) / 2;
-            container.scrollTo({
-                left: container.scrollLeft + x - bounds.left - (container.clientWidth / 2),
-                top: container.scrollTop + y - bounds.top - (container.clientHeight / 2),
-                behavior: behavior || 'smooth'
-            });
-            return true;
+            return this._scrollToClientPoint(x, y, behavior);
         }
         return false;
     }
@@ -3953,8 +4149,7 @@ view.Graph = class extends grapher.Graph {
             bounds = this._getGraphBoundsForValue(value.node);
         }
         if (bounds) {
-            this._scrollToGraphBounds(bounds, behavior);
-            return true;
+            return this._scrollToGraphBounds(bounds, behavior) !== false;
         }
         return false;
     }
@@ -4944,7 +5139,7 @@ view.Sidebar = class {
             const clone = element.cloneNode(true);
             element.parentNode.replaceChild(clone, element);
             container.style.width = '100%';
-            container.focus();
+            container.focus({ preventScroll: true });
         }
     }
 };
@@ -6458,12 +6653,15 @@ view.FindSidebar = class extends view.Control {
     }
 
     _reset() {
+        this._queryGeneration = (this._queryGeneration || 0) + 1;
         for (const element of this._focused) {
             this._blur(element);
         }
         this._focused.clear();
         this._table.clear();
+        this._labels = new Map();
         this._content.replaceChildren();
+        this._status.textContent = '';
         this._edges.clear();
         for (const value of Object.values(this._toggles)) {
             delete value.template;
@@ -6530,7 +6728,7 @@ view.FindSidebar = class extends view.Control {
         }
     }
 
-    _node(node) {
+    _node(node, index, path = [], scope = node.name) {
         if (this._state.connection) {
             const inputs = node.inputs;
             if (Array.isArray(inputs)) {
@@ -6551,15 +6749,15 @@ view.FindSidebar = class extends view.Control {
             const identifier = node.identifier;
             if ((name && this._term(name)) || (type && this._term(type)) || (identifier && this._term(identifier))) {
                 const content = `${name || `[${type}]`}`;
-                this._add(node, content, 'node');
+                this._add(node, content, 'node', { index, path, scope });
             }
         }
-        if (this._state.weight) {
+        if (this._state.weight || this._state.node || this._state.connection) {
             const inputs = node.inputs;
             if (Array.isArray(inputs)) {
-                for (const argument of node.inputs) {
-                    if (!argument.type || argument.type.endsWith('*')) {
-                        for (const value of argument.value) {
+                for (const [input, argument] of inputs.entries()) {
+                    if (this._state.weight && (!argument.type || argument.type.endsWith('*'))) {
+                        for (const [item, value] of argument.value.entries()) {
                             if (value !== null && value.initializer && this._value(value)) {
                                 let content = null;
                                 if (value.name) {
@@ -6570,16 +6768,15 @@ view.FindSidebar = class extends view.Control {
                                     content = `${value.type.shape.dimensions.map((d) => (d !== null && d !== undefined) ? d : '?').join('\u00D7')}`;
                                 }
                                 if (content) {
-                                    const target = argument.value.length === 1 ? argument : node;
-                                    this._add(target, content, 'weight');
+                                    this._add(argument, content, 'weight', { index, path, scope, weight: [input, item] });
                                 }
                             }
                         }
                     } else if (argument.type === 'object') {
-                        this._node(argument.value);
+                        this._node(argument.value, index, [...path, [input, null]], scope);
                     } else if (argument.type === 'object[]') {
-                        for (const value of argument.value) {
-                            this._node(value);
+                        for (const [item, value] of argument.value.entries()) {
+                            this._node(value, index, [...path, [input, item]], scope);
                         }
                     }
                 }
@@ -6587,13 +6784,18 @@ view.FindSidebar = class extends view.Control {
         }
     }
 
-    _add(value, content, type) {
+    _add(value, content, type, occurrence = {}) {
+        const index = this._matchCount++;
+        if (index < this._page * 200 || index >= (this._page + 1) * 200) {
+            return;
+        }
         if (!this._toggles[type].template) {
             const element = this.createElement('li');
             element.innerHTML = `<svg class='sidebar-find-content-icon'><use href="#sidebar-icon-${type}"></use></svg>`;
             this._toggles[type].template = element;
         }
         const element = this._toggles[type].template.cloneNode(true);
+        element.tabIndex = 0;
         const text = this._host.document.createTextNode(content);
         element.appendChild(text);
         const config = (typeof window !== 'undefined' && window.NETRON_CONFIG) ? window.NETRON_CONFIG : null;
@@ -6616,7 +6818,21 @@ view.FindSidebar = class extends view.Control {
             // fallback
         }
         element.setAttribute('data-text-width', textWidth.toFixed(2));
-        this._table.set(element, value);
+        if (occurrence.index !== undefined) {
+            element.title = `${occurrence.scope || 'Operator'} · #${occurrence.index + 1}`;
+            const key = `${type}:${content}`;
+            const first = this._labels.get(key);
+            if (first) {
+                if (!first.dataset.disambiguated) {
+                    first.appendChild(this._host.document.createTextNode(` · ${first.title}`));
+                    first.dataset.disambiguated = 'true';
+                }
+                element.appendChild(this._host.document.createTextNode(` · ${element.title}`));
+            } else {
+                this._labels.set(key, element);
+            }
+        }
+        this._table.set(element, { ...occurrence, value, findResult: true });
         this._content.appendChild(element);
     }
 
@@ -6634,9 +6850,16 @@ view.FindSidebar = class extends view.Control {
         }
     }
 
-    _update() {
+    async _update(page = 0) {
+        this._reset();
+        const generation = this._queryGeneration;
+        this._page = page;
+        this._matchCount = 0;
+        this._previous.disabled = true;
+        this._next.disabled = true;
+        this._previous.hidden = true;
+        this._next.hidden = true;
         try {
-            this._reset();
             const inputs = this._signature ? this._signature.inputs : this._target.inputs;
             if (this._state.connection) {
                 for (const input of inputs) {
@@ -6645,8 +6868,18 @@ view.FindSidebar = class extends view.Control {
                     }
                 }
             }
+            let index = 0;
             for (const node of nodeDescriptions(this._target)) {
-                this._node(node);
+                this._node(node, index++);
+                if (index % 128 === 0) {
+                    // eslint-disable-next-line no-await-in-loop
+                    await new Promise((resolve) => {
+                        setTimeout(resolve, 0);
+                    });
+                    if (generation !== this._queryGeneration) {
+                        return;
+                    }
+                }
             }
             if (this._state.connection) {
                 const outputs = this._signature ? this._signature.outputs : this._target.outputs;
@@ -6658,8 +6891,17 @@ view.FindSidebar = class extends view.Control {
                     }
                 }
             }
+            const count = this._matchCount;
+            const first = count === 0 ? 0 : page * 200 + 1;
+            this.status(`${first}–${Math.min((page + 1) * 200, count)} of ${count} results`);
+            this._previous.hidden = count <= 200;
+            this._next.hidden = count <= 200;
+            this._previous.disabled = page === 0;
+            this._next.disabled = (page + 1) * 200 >= count;
         } catch (error) {
-            this.error(error, false);
+            if (generation === this._queryGeneration) {
+                this.error(error, false);
+            }
         }
     }
 
@@ -6671,6 +6913,17 @@ view.FindSidebar = class extends view.Control {
         this._query = this.createElement('input', 'sidebar-find-query');
         this._search.appendChild(this._query);
         this._content = this.createElement('ol', 'sidebar-find-content');
+        this._status = this.createElement('div');
+        this._status.setAttribute('role', 'status');
+        const pagination = this.createElement('div', 'sidebar-find-pagination');
+        this._previous = this.createElement('button');
+        this._next = this.createElement('button');
+        this._previous.textContent = 'Previous results';
+        this._next.textContent = 'Next results';
+        this._previous.addEventListener('click', () => this._update(this._page - 1));
+        this._next.addEventListener('click', () => this._update(this._page + 1));
+        pagination.append(this._status, this._previous, this._next);
+        this._pagination = pagination;
         this._elements = [this._query, this._content];
         this._query.setAttribute('id', 'search');
         this._query.setAttribute('type', 'text');
@@ -6704,6 +6957,13 @@ view.FindSidebar = class extends view.Control {
             toggle.element.insertBefore(toggle.checkbox, toggle.element.firstChild);
             this._search.appendChild(toggle.element);
         }
+        this._content.addEventListener('keydown', (e) => {
+            const item = e.target.closest('li');
+            if (e.key === 'Enter' && this._table.has(item)) {
+                e.preventDefault();
+                this.emit('activate', this._table.get(item));
+            }
+        });
         this._content.addEventListener('click', (e) => {
             const listItem = e.target.closest('li');
             if (listItem && this._table.has(listItem)) {
@@ -6714,6 +6974,11 @@ view.FindSidebar = class extends view.Control {
             const listItem = e.target.closest('li');
             if (listItem && this._table.has(listItem)) {
                 this.emit('activate', this._table.get(listItem));
+            }
+        });
+        this._content.addEventListener('pointerleave', () => {
+            for (const element of this._focused) {
+                this._blur(element);
             }
         });
         this._content.addEventListener('pointerover', (e) => {
@@ -6728,7 +6993,7 @@ view.FindSidebar = class extends view.Control {
     }
 
     get element() {
-        return [this._search, this._content];
+        return [this._search, this._pagination, this._content];
     }
 
     activate() {
@@ -6744,6 +7009,10 @@ view.FindSidebar = class extends view.Control {
             sidebar_identifier: this.identifier,
             sidebar_size: this._table.size
         });
+    }
+
+    status(message) {
+        this._status.textContent = message;
     }
 
     deactivate() {

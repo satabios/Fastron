@@ -1,5 +1,13 @@
 // Full-graph consumers retain ordinary array semantics; the overview uses descriptors.
 const catalogs = new WeakMap();
+const projectionIndices = new WeakMap();
+
+export const setProjectionIndices = (nodes, records) => {
+    projectionIndices.set(nodes, records);
+    return nodes;
+};
+
+export const projectionIndex = (nodes, index) => projectionIndices.get(nodes)?.[index]?.index;
 const analyses = new WeakMap();
 
 export class NodeCatalog {
@@ -178,11 +186,14 @@ class RepeatedBlocks {
         return catalog ? catalog.describe(catalog.records[index]) : this.graph.nodes[index];
     }
 
-    locate(value) {
-        if (value?._sourceNode) {
+    locate(value, indexHint) {
+        if (Number.isInteger(indexHint) || value?._sourceNode) {
             const catalog = nodeCatalog(this.graph.nodes);
-            const sourceIndex = catalog ? catalog.records.indexOf(value._sourceNode) :
-                this.graph.nodes.findIndex((node) => node === value._sourceNode || node?._sourceNode === value._sourceNode);
+            let sourceIndex = indexHint;
+            if (!Number.isInteger(sourceIndex)) {
+                sourceIndex = catalog ? catalog.records.indexOf(value._sourceNode) :
+                    this.graph.nodes.findIndex((node) => node === value._sourceNode || node?._sourceNode === value._sourceNode);
+            }
             if (sourceIndex < 0) {
                 return null;
             }
@@ -274,7 +285,7 @@ class RepeatedBlocks {
             (record) => project(graph.nodes[record.index], record),
             (record) => project(this._describe(record.index), record),
             () => catalog?.release(), (index) => catalog?.evict(records[index].index));
-        const nodes = catalog ? projected.nodes : Array.from(projected.nodes);
+        const nodes = setProjectionIndices(catalog ? projected.nodes : Array.from(projected.nodes), records);
         return overlay(graph, { nodes, groups: true, _repeatAliases: aliases, _originalGraph: graph });
     }
 }

@@ -1,4 +1,4 @@
-import { NodeCatalog, nodeCatalog, nodeDescriptions, overlay } from './repeated-blocks.js';
+import { NodeCatalog, nodeCatalog, nodeDescriptions, overlay, setProjectionIndices } from './repeated-blocks.js';
 
 const values = (args) => (args || []).flatMap((arg) => arg?.value || []);
 const pathOf = (name) => name.match(/^(.*?(?:^|[./])(?:layers?|blocks?|blk|h)[./])(0|[1-9][0-9]*)(?:[./]|$)/);
@@ -59,11 +59,17 @@ export class ModuleBlocks {
         return { name, nodes, inputs: args(inputs), outputs: args(outputs), _moduleScope: scope };
     }
 
-    locate(value) {
+    locate(value, sourceIndex) {
         const names = new Set([value?.name, ...values([value]).map((item) => item?.name)].filter(Boolean));
         for (const group of this.groups) {
             for (let index = 0; index < group.blocks.length; index++) {
                 for (const i of group.blocks[index].indices) {
+                    if (Number.isInteger(sourceIndex)) {
+                        if (i === sourceIndex) {
+                            return { group, index };
+                        }
+                        continue;
+                    }
                     const node = this.describe(i);
                     if (names.has(node.name) || [...values(node.inputs), ...values(node.outputs)].some((item) => names.has(item?.name))) {
                         return { group, index };
@@ -144,7 +150,7 @@ export class ModuleBlocks {
             const visible = (args || []).filter((arg) => arg.visible !== false);
             return visible.length > 1 ? [{ name: `${name} (${values(visible).length} tensors)`, value: values(visible) }] : visible;
         };
-        return overlay(this.graph, { nodes, groups: false, inputs: bundle(this.graph.inputs, 'Inputs'),
+        return overlay(this.graph, { nodes: setProjectionIndices(nodes, records), groups: false, inputs: bundle(this.graph.inputs, 'Inputs'),
             outputs: bundle(this.graph.outputs, 'Outputs'), _originalGraph: this.graph });
     }
 }

@@ -44,6 +44,9 @@ require().then((self) => {
             }
             case 'elk.layout': {
                 try {
+                    if (typeof process === 'undefined' || !process.versions?.node) {
+                        throw new Error('ELK layout is unavailable in the browser worker.');
+                    }
                     if (!_elk) {
                         _elk = import('elkjs/lib/elk.bundled.js').then(({ default: ELK }) => new ELK());
                     }

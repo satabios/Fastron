@@ -128,18 +128,8 @@ test('initial view centers a real input when graph inputs are far apart', () => 
     assert.deepEqual(centered, { x: 60, y: 5, width: 180, height: 30 });
 });
 
-test('graph centering is restored after hidden loading finishes without resetting a newer graph', async (context) => {
+test('graph centering is restored before navigation resumes and skipped for superseded renders', async () => {
     const { View } = await import('../source/view.js');
-    const original = globalThis.requestAnimationFrame;
-    const frames = [];
-    globalThis.requestAnimationFrame = (callback) => frames.push(callback);
-    context.after(() => {
-        if (original === undefined) {
-            delete globalThis.requestAnimationFrame;
-        } else {
-            globalThis.requestAnimationFrame = original;
-        }
-    });
     let shown = false;
     const restored = [];
     const target = { restore(state) {
@@ -153,12 +143,10 @@ test('graph centering is restored after hidden loading finishes without resettin
         _element: () => ({ children: [], style: {}, setAttribute() {} }) };
     const saved = { zoom: 0.5, context: {} };
     await View.prototype._updatePath.call(state, {}, [{ target: {}, state: saved }], 1);
-    assert.deepEqual(restored, []);
-    frames.shift()();
     assert.deepEqual(restored, [saved]);
-    await View.prototype._updatePath.call(state, {}, [{ target: {} }], 1);
-    state._target = {};
-    frames.shift()();
+    const superseded = View.prototype._updatePath.call(state, {}, [{ target: {} }], 1);
+    state._updateGeneration++;
+    await superseded;
     assert.deepEqual(restored, [saved]);
 });
 
@@ -449,15 +437,35 @@ test('search resolves catalog-backed nodes by source identity instead of a dupli
 
 test('search centers the rendered selection when layout bounds are unavailable', () => {
     const container = { clientWidth: 800, clientHeight: 600, scrollLeft: 300, scrollTop: 400,
+        clientLeft: 2, clientTop: 4, scrollWidth: 1199, scrollHeight: 2000,
         getBoundingClientRect: () => ({ left: 20, top: 30 }), scrollTo(options) {
             this.options = options;
         } };
-    const graph = { _containerElement: container, scrollToValue: () => false };
+    const graph = Object.assign(Object.create(ViewGraph.prototype), {
+        _containerElement: container, scrollToValue: () => false
+    });
     const selection = [null, {}, { getBoundingClientRect: () => ({ width: 0, height: 0 }) },
         { getBoundingClientRect: () => ({ left: 480, right: 560, top: 430, bottom: 470, width: 80, height: 40 }) }];
     assert.equal(ViewGraph.prototype.scrollToSelection.call(graph, selection, {}, 'instant'), true);
-    assert.deepEqual(container.options, { left: 400, top: 520, behavior: 'instant' });
+    assert.deepEqual(container.options, { left: 398, top: 516, behavior: 'instant' });
     assert.equal(ViewGraph.prototype.scrollToSelection.call(graph, [], {}), false);
+});
+
+test('search uses the screen transform and clamps the destination inside the viewport limits', () => {
+    const container = { clientWidth: 800, clientHeight: 600, scrollLeft: 300, scrollTop: 400,
+        clientLeft: 2, clientTop: 4, scrollWidth: 1199, scrollHeight: 2000,
+        getBoundingClientRect: () => ({ left: 20, top: 30 }), scrollTo(options) {
+            this.options = options;
+        } };
+    const matrix = { a: 0.875, b: 0, c: 0, d: 0.875, e: 420, f: -16.5 };
+    const graph = Object.assign(Object.create(ViewGraph.prototype), {
+        _containerElement: container, _originElement: { getScreenCTM: () => matrix }
+    });
+    const bounds = { x: 300, y: 400, width: 0, height: 0 };
+    assert.equal(graph._scrollToGraphBounds(bounds, 'instant'), true);
+    assert.deepEqual(container.options, { left: 399, top: 399.5, behavior: 'instant' });
+    matrix.d = 0;
+    assert.equal(graph._scrollToGraphBounds(bounds, 'instant'), false);
 });
 
 test('search waits for sidebar layout and ignores replaced graphs and superseded clicks', async () => {

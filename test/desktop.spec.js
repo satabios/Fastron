@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as playwright from '@playwright/test';
 import * as url from 'url';
-import { checkSearchCentering } from './search-centering.mjs';
+import { checkLongSearch, checkSearchCentering, searchChain } from './search-centering.mjs';
 import { hierarchyModel } from './group-fixtures.mjs';
 import { writeRepeatedModel } from './repeated-fixtures.mjs';
 
@@ -339,6 +339,28 @@ playwright.test('desktop folds repeated blocks and reveals the actual hidden wei
         await entry.locator('.sidebar-item-value-button').first().click();
         await entry.locator('pre').click();
         await playwright.expect(entry.locator('pre').last()).toContainText('70');
+    } finally {
+        await app.close();
+    }
+});
+
+playwright.test('desktop search keeps a distant result visible when zoom follows the click', async ({ playwright: driver }, testInfo) => {
+    const file = testInfo.outputPath('search.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(searchChain(6000)));
+    const profile = createProfile(testInfo.outputPath('profile'));
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const app = await driver._electron.launch({ args: ['.', '--no-sandbox', `--user-data-dir=${profile}`], env });
+    try {
+        const page = await app.firstWindow();
+        await page.waitForSelector('body.welcome');
+        await app.evaluate(({ BrowserWindow }, file) => {
+            BrowserWindow.getAllWindows()[0].webContents.send('open', { path: file });
+        }, file);
+        await checkLongSearch(page, () => app.evaluate(({ BrowserWindow }) => {
+            BrowserWindow.getAllWindows()[0].webContents.send('find', {});
+        }));
     } finally {
         await app.close();
     }

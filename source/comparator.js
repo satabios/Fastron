@@ -70,7 +70,6 @@ comparator.Controller = class {
         this._modelFactory = new ModelFactoryService(host);
         this._workerA = host.environment('serial') ? null : new Worker(host);
         this._workerB = host.environment('serial') ? null : new Worker(host);
-        this._syncing = false;
         this._comparing = false;
         this._graphA = null;
         this._graphB = null;
@@ -104,7 +103,6 @@ comparator.Controller = class {
         this._targetB = null;
         this._diffResult = null;
         this._nodeDiffMap = null;
-        this._syncing = false;
     }
 
     async compare(pathA, pathB) {
@@ -627,9 +625,14 @@ comparator.Controller = class {
     }
 
     _focusViewNode(graph, node) {
-        graph._scrollToGraphBounds({ x: node.x - node.width / 2, y: node.y - node.height / 2,
+        const focus = () => graph._scrollToGraphBounds({ x: node.x - node.width / 2, y: node.y - node.height / 2,
             width: Math.min(node.width, graph._containerElement.clientWidth / graph.zoom * 0.8),
             height: Math.min(node.height, graph._containerElement.clientHeight / graph.zoom * 0.8) }, 'instant');
+        if (this._scrollIndependently) {
+            this._scrollIndependently(graph._containerElement, focus);
+        } else {
+            focus();
+        }
         graph._onViewportChange(graph._getViewportBounds());
     }
 
@@ -1421,70 +1424,105 @@ comparator.Controller = class {
     }
 
     _setupSync(containerLeft, containerRight) {
-        // Synchronized scrolling
-        const syncScroll = (source, target) => {
-            if (this._syncing) {
-                return;
-            }
-            try {
-                this._syncing = true;
-                target.scrollLeft = source.scrollLeft;
-                target.scrollTop = source.scrollTop;
-            } finally {
-                this._syncing = false;
-            }
-        };
-
         this._syncDispose?.();
-        const leftScroll = () => {
-            syncScroll(containerLeft, containerRight); this._updateConnectors();
+        const panes = [containerLeft, containerRight];
+        const expected = new Map();
+        let active = null;
+        const samePosition = (position, pane) => position &&
+            position.left === pane.scrollLeft && position.top === pane.scrollTop;
+        const mark = (pane) => expected.set(pane, { left: pane.scrollLeft, top: pane.scrollTop });
+        this._scrollIndependently = (pane, action) => {
+            action();
+            mark(pane);
         };
-        const rightScroll = () => {
-            syncScroll(containerRight, containerLeft); this._updateConnectors();
-        };
-        containerLeft.addEventListener('scroll', leftScroll);
-        containerRight.addEventListener('scroll', rightScroll);
+        const handlers = panes.map((pane, side) => {
+            const other = panes[1 - side];
+            const activate = () => {
+                active = pane;
+                expected.delete(pane);
+            };
+            const sync = () => {
+                const position = expected.get(pane);
+                expected.delete(pane);
+                if (pane === active && !samePosition(position, pane)) {
+                    const anchor = this._matchedScrollTop(side);
+                    for (const [offset, extent, size] of [['scrollLeft', 'scrollWidth', 'clientWidth'], ['scrollTop', 'scrollHeight', 'clientHeight']]) {
+                        const range = pane[extent] - pane[size];
+                        if (offset === 'scrollTop' && anchor !== null) {
+                            other.scrollTop = anchor;
+                        } else if (range > 0) {
+                            other[offset] = pane[offset] / range * Math.max(0, other[extent] - other[size]);
+                        }
+                    }
+                    mark(other);
+                }
+                this._updateConnectors();
+            };
+            const events = ['pointerdown', 'wheel', 'touchstart', 'keydown'];
+            for (const event of events) {
+                pane.addEventListener(event, activate);
+            }
+            pane.addEventListener('scroll', sync);
+            return () => {
+                for (const event of events) {
+                    pane.removeEventListener(event, activate);
+                }
+                pane.removeEventListener('scroll', sync);
+            };
+        });
+        const graphs = [this._graphA, this._graphB];
+        const zoom = graphs.map((graph) => graph?._updateZoom);
         this._syncDispose = () => {
-            containerLeft.removeEventListener('scroll', leftScroll);
-            containerRight.removeEventListener('scroll', rightScroll);
+            for (const dispose of handlers) {
+                dispose();
+            }
+            for (const [side, update] of zoom.entries()) {
+                if (update) {
+                    graphs[side]._updateZoom = update;
+                }
+            }
+            this._scrollIndependently = null;
         };
 
-        // Synchronized zooming — wrap _updateZoom on both graphs
-        if (!this._graphA._updateZoom || !this._graphB._updateZoom) {
-            return;
+        if (zoom.every(Boolean)) {
+            for (const [side, graph] of graphs.entries()) {
+                graph._updateZoom = (value, event) => {
+                    zoom[side].call(graph, value, event);
+                    zoom[1 - side].call(graphs[1 - side], value);
+                    panes.forEach(mark);
+                    this._updateConnectors();
+                };
+            }
         }
-        const originalZoomA = this._graphA._updateZoom.bind(this._graphA);
-        const originalZoomB = this._graphB._updateZoom.bind(this._graphB);
+    }
 
-        this._graphA._updateZoom = (zoom, e) => {
-            originalZoomA(zoom, e);
-            if (!this._syncing) {
-                try {
-                    this._syncing = true;
-                    originalZoomB(zoom, null);
-                    containerRight.scrollLeft = containerLeft.scrollLeft;
-                    containerRight.scrollTop = containerLeft.scrollTop;
-                } finally {
-                    this._syncing = false;
-                }
+    _matchedScrollTop(side) {
+        const source = side === 0 ? this._graphA : this._graphB;
+        const target = side === 0 ? this._graphB : this._graphA;
+        if (!source?._originElement || !target?._originElement || !this._connectorPairs?.length) {
+            return null;
+        }
+        const viewport = source._getViewportBounds();
+        const center = viewport.y + viewport.height / 2;
+        let distance = viewport.height / 2;
+        let match = null;
+        for (const { a, b } of this._connectorPairs) {
+            const node = side === 0 ? a : b;
+            const delta = Math.abs(node.y - center);
+            if (delta < distance && node.x >= viewport.x && node.x <= viewport.x + viewport.width) {
+                distance = delta;
+                match = { node, other: side === 0 ? b : a };
             }
-            this._updateConnectors();
-        };
-
-        this._graphB._updateZoom = (zoom, e) => {
-            originalZoomB(zoom, e);
-            if (!this._syncing) {
-                try {
-                    this._syncing = true;
-                    originalZoomA(zoom, null);
-                    containerLeft.scrollLeft = containerRight.scrollLeft;
-                    containerLeft.scrollTop = containerRight.scrollTop;
-                } finally {
-                    this._syncing = false;
-                }
-            }
-            this._updateConnectors();
-        };
+        }
+        const matrix = target._originElement.getScreenCTM();
+        if (!match || !matrix) {
+            return null;
+        }
+        const pane = target._containerElement;
+        const rect = pane.getBoundingClientRect();
+        const anchor = match.other.y + center - match.node.y;
+        return pane.scrollTop + matrix.b * match.other.x + matrix.d * anchor + matrix.f -
+            rect.top - pane.clientTop - pane.clientHeight / 2;
     }
 
     _buildDiffLookup(targetA, targetB, diffResult) {
@@ -1906,11 +1944,12 @@ comparator.Controller = class {
         const rect = matchedViewNode.element.getBoundingClientRect();
         const cRect = container.getBoundingClientRect();
         const desired = container.scrollTop + (rect.top - cRect.top) - (cRect.height - rect.height) / 2;
-        this._syncing = true;
-        container.scrollTo({ top: Math.max(0, desired), behavior: 'smooth' });
-        setTimeout(() => {
-            this._syncing = false;
-        }, 700);
+        const scroll = () => container.scrollTo({ top: Math.max(0, desired), behavior: 'instant' });
+        if (this._scrollIndependently) {
+            this._scrollIndependently(container, scroll);
+        } else {
+            scroll();
+        }
     }
 
     _pulseNode(viewNode) {

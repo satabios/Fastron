@@ -323,3 +323,38 @@ test('diff highlighting uses rendered indices without rematerializing evicted mo
     assert.equal(a._diffClass, 'node-diff-modified');
     assert.equal(b._diffClass, 'node-diff-modified');
 });
+
+test('comparison preserves independently scrolled panes and does not echo a clamped offset', () => {
+    class Pane extends EventTarget {
+        constructor(scrollHeight) {
+            super();
+            this.scrollHeight = scrollHeight;
+            this.clientHeight = 200;
+            this.scrollWidth = 200;
+            this.clientWidth = 200;
+            this.scrollLeft = 0;
+            this.scrollTop = 0;
+        }
+    }
+    const controller = Object.create(Controller.prototype);
+    controller._updateConnectors = () => {};
+    const left = new Pane(16200);
+    const right = new Pane(2000);
+    controller._setupSync(left, right);
+    left.dispatchEvent(new Event('wheel'));
+    controller._scrollIndependently(left, () => {
+        left.scrollTop = 13000;
+    });
+    controller._scrollIndependently(right, () => {
+        right.scrollTop = 400;
+    });
+    right.dispatchEvent(new Event('scroll'));
+    left.dispatchEvent(new Event('scroll'));
+    assert.deepEqual([left.scrollTop, right.scrollTop], [13000, 400]);
+    left.dispatchEvent(new Event('wheel'));
+    left.scrollTop = 16000;
+    left.dispatchEvent(new Event('scroll'));
+    right.dispatchEvent(new Event('scroll'));
+    assert.deepEqual([left.scrollTop, right.scrollTop], [16000, 1800]);
+    controller._syncDispose();
+});
